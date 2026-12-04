@@ -61,7 +61,7 @@ isolated function releaseReservation(string claimId, string reason) returns stri
     return string `released ${claimId}: ${reason}`;
 }
 
-// The shape video 03 builds: a deadline on a data wait, escalate and stop when it passes.
+// A deadline on a data wait: when it passes, the handler escalates and the run stops.
 @Workflow
 function surveyDeadlineWorkflow(Context ctx, string claimId,
         record {| future<SurveyReport> surveyReport; |} events) returns string|error {
@@ -130,7 +130,14 @@ function testDeadlineHandlerRunsOnceAndReplays() returns error? {
     test:assertEquals(escalateCount() - escalatedBefore, 1, "The handler's activity runs once");
     test:assertEquals(payCount() - paidBefore, 0, "The handler returns, so pay never runs");
 
-    check replayHistoryJson(check exportHistoryJson(id));
+    string history = check exportHistoryJson(id);
+    int? timerFired = history.indexOf("EVENT_TYPE_TIMER_FIRED");
+    int? activityScheduled = history.indexOf("EVENT_TYPE_ACTIVITY_TASK_SCHEDULED");
+    if timerFired is () || activityScheduled is () {
+        test:assertFail("The history records the deadline timer firing and the escalation");
+    }
+    test:assertTrue(timerFired < activityScheduled, "The deadline timer fires before the handler escalates");
+    check replayHistoryJson(history);
     test:assertEquals(escalateCount() - escalatedBefore, 1, "Replay reuses the recorded result, it does not call again");
 }
 
@@ -157,6 +164,11 @@ function testChangedHandlerDoesNotReplayTheRecordedHistory() returns error? {
     if replayed is () {
         test:assertFail("A handler that schedules a different activity must not replay the recorded history");
     }
+    string message = replayed.message();
+    test:assertTrue(message.includes("NonDeterministicException"), "Replay fails as non-deterministic: " + message);
+    test:assertTrue(message.includes("EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"), "The activity step diverges: " + message);
+    test:assertTrue(message.includes("escalateClaim"), "The error names the recorded activity: " + message);
+    test:assertTrue(message.includes("notifyClaimsTeam"), "The error names the changed activity: " + message);
 }
 
 @test:Config {groups: ["unit", "on-fail-replay"]}

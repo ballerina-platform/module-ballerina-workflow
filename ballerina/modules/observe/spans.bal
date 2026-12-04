@@ -298,6 +298,11 @@ isolated function writeOrRetry(isolated function (DecisionAudit, error?) write, 
     if failure is error {
         failure = trap write(entry, err);
     }
+    if failure is error {
+        // No key-values: those are what the runtime refuses. The lost entry stays visible by its task id.
+        failure = trap log:printError(string `decision audit entry not written for task '${entry.taskId}' ` +
+                string `(action ${entry.action}, outcome ${entry.outcome}): ${failure.message()}`);
+    }
 }
 
 // The decision's sample for log-based metrics: what was decided and on which task — never who, and never the

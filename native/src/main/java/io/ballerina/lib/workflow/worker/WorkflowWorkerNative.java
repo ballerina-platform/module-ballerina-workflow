@@ -2070,7 +2070,7 @@ public final class WorkflowWorkerNative {
         public BallerinaWorkflowAdapter() {
             // A signal delivered in the first workflow task is handled before execute() runs, and a signal
             // handler's thread carries the start header's context, not the run span's: keep the run's here.
-            runTraceContext = TraceContextPropagator.current();
+            runTraceContext = WorkerSpans.withoutSender(TraceContextPropagator.current());
             // Register a dynamic signal handler that handles all signals
             Workflow.registerListener(
                     (io.temporal.workflow.DynamicSignalHandler) (signalName, encodedArgs) -> {
@@ -2424,9 +2424,15 @@ public final class WorkflowWorkerNative {
         public Object execute(EncodedValues args) {
             io.temporal.workflow.WorkflowInfo workflowInfo = Workflow.getInfo();
             String executingType = workflowInfo.getWorkflowType();
-            starterTraceContext = WorkerSpans.senderOfStart(TraceContextPropagator.current());
+            Map<String, String> header = TraceContextPropagator.current();
+            starterTraceContext = WorkerSpans.senderOfStart(header);
+            // The starter's span is for this run's first turn only: what the run propagates must not carry it.
+            Map<String, String> ownContext = WorkerSpans.withoutSender(header);
+            if (ownContext != header) {
+                TraceContextPropagator.setCurrent(ownContext);
+            }
             if (runTraceContext == null) {
-                runTraceContext = TraceContextPropagator.current();
+                runTraceContext = ownContext;
             }
             if (runTraceContext == null) {
                 // No header reached this run: what it schedules still joins the root's derived trace.

@@ -37,6 +37,8 @@ import io.temporal.client.WorkflowStub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -159,7 +161,7 @@ public final class WorkflowRuntime {
      * @return the instance and run the caller now holds
      */
     public StartedInstance createInstance(String processName, Object input, StartOptions options,
-                                          java.util.Map<String, String> starterContext) {
+                                          Map<String, String> starterContext) {
         if (!WorkflowWorkerNative.getProcessRegistry().containsKey(processName)) {
             throw new UnknownProcessException(processName);
         }
@@ -184,7 +186,7 @@ public final class WorkflowRuntime {
             // The kind memo is how a consumer learns what an instance is without parsing its id.
             String kind = WorkflowWorkerNative.isAgentWorkflowType(processName)
                     ? InstanceKind.AGENT : InstanceKind.WORKFLOW;
-            java.util.Map<String, Object> memo = new java.util.HashMap<>();
+            Map<String, Object> memo = new HashMap<>();
             memo.put(TaskKeys.KIND, kind);
             if (mayJoin) {
                 memo.put(START_REQUEST_ID_MEMO, startRequestId);
@@ -224,7 +226,7 @@ public final class WorkflowRuntime {
 
             // The started event is counted at the worker's first execution, where every start
             // path converges. The run's spans open in the instance's own trace.
-            java.util.Map<String, String> header = WorkerSpans.instanceContext(workflowId);
+            Map<String, String> header = WorkerSpans.instanceContext(workflowId);
             if (WorkflowWorkerNative.isAgentWorkflowType(processName)) {
                 header = WorkerSpans.withSender(header, starterContext);
             }
@@ -331,7 +333,7 @@ public final class WorkflowRuntime {
      * @return true when delivered, false when the instance is no longer running
      */
     public boolean sendSignalToWorkflow(String workflowId, String signalName, Object signalData,
-                                        java.util.Map<String, String> senderContext) {
+                                        Map<String, String> senderContext) {
         WorkflowClient client = WorkflowWorkerNative.getWorkflowClient();
         if (client == null) {
             throw new IllegalStateException("Workflow client not initialized. Ensure worker is initialized.");

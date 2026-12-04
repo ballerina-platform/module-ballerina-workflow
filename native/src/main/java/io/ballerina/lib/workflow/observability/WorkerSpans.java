@@ -60,6 +60,7 @@ public final class WorkerSpans {
     // The run span a turn recorded in its sender's trace links back to.
     static final String LINK_TRACE_ID = "linkTraceId";
     static final String LINK_SPAN_ID = "linkSpanId";
+    static final String LINK_TRACE_FLAGS = "linkTraceFlags";
     // The starter's span, carried in an agent's start header beside the instance's own context.
     static final String SENDER_TRACE_ID = "senderTraceId";
     static final String SENDER_SPAN_ID = "senderSpanId";
@@ -132,6 +133,9 @@ public final class WorkerSpans {
                 && !runContext.get(TRACE_ID).equals(sender.get(TRACE_ID))) {
             context.put(LINK_TRACE_ID, runContext.get(TRACE_ID));
             context.put(LINK_SPAN_ID, runContext.get(SPAN_ID));
+            if (runContext.get(TRACE_FLAGS) != null) {
+                context.put(LINK_TRACE_FLAGS, runContext.get(TRACE_FLAGS));
+            }
         }
         return context;
     }
@@ -149,6 +153,20 @@ public final class WorkerSpans {
             header.put(SENDER_TRACE_FLAGS, sender.get(TRACE_FLAGS));
         }
         return header;
+    }
+
+    // A start header without its `sender*` keys: what the run keeps and hands on, so a child agent it starts
+    // does not read this run's starter as its own.
+    public static Map<String, String> withoutSender(Map<String, String> header) {
+        if (header == null || (!header.containsKey(SENDER_TRACE_ID) && !header.containsKey(SENDER_SPAN_ID)
+                && !header.containsKey(SENDER_TRACE_FLAGS))) {
+            return header;
+        }
+        Map<String, String> own = new LinkedHashMap<>(header);
+        own.remove(SENDER_TRACE_ID);
+        own.remove(SENDER_SPAN_ID);
+        own.remove(SENDER_TRACE_FLAGS);
+        return own;
     }
 
     // The starter's span from a start header, or null when it carried none or a malformed one. It runs before the
@@ -181,7 +199,7 @@ public final class WorkerSpans {
             return null;
         }
         SpanContext link = SpanContext.createFromRemoteParent(context.get(LINK_TRACE_ID),
-                context.get(LINK_SPAN_ID), TraceFlags.getSampled(), TraceState.getDefault());
+                context.get(LINK_SPAN_ID), flagsOf(context.get(LINK_TRACE_FLAGS)), TraceState.getDefault());
         return link.isValid() ? link : null;
     }
 

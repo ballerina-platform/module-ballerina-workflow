@@ -158,6 +158,32 @@ public class WorkerSpansTest {
                 Map.of(WorkerSpans.TRACE_ID, TRACE, WorkerSpans.SPAN_ID, SPAN, WorkerSpans.TRACE_FLAGS, "00"));
     }
 
+    // The run keeps the header without the starter, so nothing it starts later reads that starter as its own.
+    @Test
+    public void testTheRunsOwnContextDropsTheStarter() {
+        Map<String, String> instance = Map.of(WorkerSpans.TRACE_ID, RUN_TRACE, WorkerSpans.SPAN_ID, RUN_SPAN);
+        Map<String, String> header = WorkerSpans.withSender(instance,
+                Map.of(WorkerSpans.TRACE_ID, TRACE, WorkerSpans.SPAN_ID, SPAN, WorkerSpans.TRACE_FLAGS, "00"));
+        Assert.assertEquals(WorkerSpans.withoutSender(header), instance);
+        Assert.assertNull(WorkerSpans.senderOfStart(WorkerSpans.withoutSender(header)));
+        Assert.assertSame(WorkerSpans.withoutSender(instance), instance);
+        Assert.assertNull(WorkerSpans.withoutSender(null));
+    }
+
+    // An unsampled run is linked as unsampled; a run with no flags reads as sampled, as before.
+    @Test
+    public void testATurnsLinkKeepsTheRunsSampling() {
+        Map<String, String> sender = Map.of(WorkerSpans.TRACE_ID, TRACE, WorkerSpans.SPAN_ID, SPAN);
+        SpanContext unsampled = WorkerSpans.linkOf(WorkerSpans.turnContext(sender,
+                Map.of(WorkerSpans.TRACE_ID, RUN_TRACE, WorkerSpans.SPAN_ID, RUN_SPAN, WorkerSpans.TRACE_FLAGS, "00")));
+        Assert.assertNotNull(unsampled);
+        Assert.assertFalse(unsampled.isSampled());
+        SpanContext sampled = WorkerSpans.linkOf(WorkerSpans.turnContext(sender,
+                Map.of(WorkerSpans.TRACE_ID, RUN_TRACE, WorkerSpans.SPAN_ID, RUN_SPAN)));
+        Assert.assertNotNull(sampled);
+        Assert.assertTrue(sampled.isSampled());
+    }
+
     @Test
     public void testAStartWithNoStarterCarriesNone() {
         Map<String, String> instance = Map.of(WorkerSpans.TRACE_ID, RUN_TRACE, WorkerSpans.SPAN_ID, RUN_SPAN);

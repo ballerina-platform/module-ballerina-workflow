@@ -189,7 +189,7 @@ public final class WorkflowNative {
 
         // Outside a workflow: the one start path, under a generated id
         final Object finalInput = javaInput;
-        Map<String, String> starter = ClientSpans.callerTraceContext(env);
+        Map<String, String> starter = starterContext(env, processName);
         return env.yieldAndRun(() -> startWithOptions(processName, finalInput, StartOptions.generated(),
                 ERR_START_PROCESS, starter));
     }
@@ -216,8 +216,13 @@ public final class WorkflowNative {
         }
         StartOptions options = new StartOptions(instanceId.getValue(), ifRunning.getValue(), ifClosed.getValue(),
                 null, null);
-        Map<String, String> starter = ClientSpans.callerTraceContext(env);
+        Map<String, String> starter = starterContext(env, processName);
         return env.yieldAndRun(() -> startWithOptions(processName, javaInput, options, ERR_START_PROCESS, starter));
+    }
+
+    // Only an agent's first turn records under its starter, so a plain workflow start does not read the span.
+    private static Map<String, String> starterContext(Environment env, String processName) {
+        return WorkflowWorkerNative.isAgentWorkflowType(processName) ? ClientSpans.callerTraceContext(env) : null;
     }
 
     /**

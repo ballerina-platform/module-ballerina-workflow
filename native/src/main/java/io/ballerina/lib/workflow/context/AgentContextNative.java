@@ -483,8 +483,11 @@ public final class AgentContextNative {
             } finally {
                 info.endPark();
             }
+            // A gate that timed out or failed comes back as a reject no reviewer made: a failed step, no action.
+            String undecided = AgentStepTelemetry.undecidedReviewOf(decision);
             AgentStepTelemetry.record(AgentStep.toolReviewed(workflowType, name, reviewTaskName,
-                    String.valueOf(decision.get("action")), Workflow.currentTimeMillis() - startedAt, null), span);
+                    undecided != null ? null : String.valueOf(decision.get("action")),
+                    Workflow.currentTimeMillis() - startedAt, undecided), span);
             return StringUtils.fromString(TypesUtil.toJsonString(decision));
         } catch (io.temporal.worker.NonDeterministicException e) {
             // Cancellation and other engine failures must propagate; swallowing them here would
@@ -1363,6 +1366,11 @@ public final class AgentContextNative {
         callConfig.put(WorkflowContextNative.STEP_ID_KEY, AGENT_MODEL_SITE);
 
         String answer = null;
+        // A side turn's model call is a step like the loop's own: a span its attempt hangs from, and a metric.
+        Span span = AgentStepTelemetry.begin("agent.model_call llmChat");
+        long startedAt = Workflow.currentTimeMillis();
+        Map<String, String> outerContext = AgentStepTelemetry.enter(span);
+        String errorType = null;
         try {
             ActivityOptions options = ActivityOptions.newBuilder()
                     .setStartToCloseTimeout(Duration.ofMinutes(5))
@@ -1377,11 +1385,18 @@ public final class AgentContextNative {
                 answer = content;
             }
         } catch (NonDeterministicException e) {
+            AgentStepTelemetry.abandon(span, e);
+            span = null;
             throw e;
         } catch (Exception e) {
             // The side answer must never fail the user's update: fall through to the
             // deterministic status line below.
+            errorType = WorkflowMetrics.errorTypeOf(e);
+        } finally {
+            AgentStepTelemetry.leave(span, outerContext);
         }
+        AgentStepTelemetry.record(AgentStep.modelCall(info.workflowType, "llmChat",
+                Workflow.currentTimeMillis() - startedAt, errorType), span);
         if (answer == null) {
             // The model was unavailable or tried to act anyway — answer with the status the
             // framework knows for certain.

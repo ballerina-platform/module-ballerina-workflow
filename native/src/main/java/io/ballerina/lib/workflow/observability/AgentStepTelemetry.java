@@ -50,9 +50,6 @@ public final class AgentStepTelemetry {
     static final String GEN_AI_TOOL_CALL_ID = "gen_ai.tool.call.id";
     static final String GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments";
     static final String GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result";
-    // ballerina/ai's names for the same content; kept beside the specification's so both readers find it.
-    static final String GEN_AI_TOOL_ARGUMENTS = "gen_ai.tool.arguments";
-    static final String GEN_AI_TOOL_OUTPUT = "gen_ai.tool.output";
     static final String REVIEW_TRIGGER = "workflow.review.trigger";
     static final String REVIEW_TRIGGER_ON_FAILURE = "on_failure";
     static final String REVIEW_TIMED_OUT = "REVIEW_TIMEOUT";
@@ -109,7 +106,7 @@ public final class AgentStepTelemetry {
     }
 
     // The error type of a review that ended with no person's decision, or null when a person decided.
-    static String undecidedReviewOf(Map<String, Object> decision) {
+    public static String undecidedReviewOf(Map<String, Object> decision) {
         if (decision == null) {
             return REVIEW_NOT_DECIDED;
         }
@@ -124,7 +121,7 @@ public final class AgentStepTelemetry {
     public static void recordFailureReview(Span span, String toolName, String taskName,
                                            Map<String, Object> decision) {
         try {
-            if (span == null || Workflow.isReplaying()) {
+            if (Workflow.isReplaying()) {
                 return;
             }
             String undecided = undecidedReviewOf(decision);
@@ -143,8 +140,13 @@ public final class AgentStepTelemetry {
             tags.put(GEN_AI_TOOL_NAME, toolName);
             tags.put(GEN_AI_TOOL_TYPE, GEN_AI_TOOL_TYPE_FUNCTION);
             putToolCallId(tags);
-            WorkerSpans.tag(span, tags);
-            WorkerSpans.end(span, failure);
+            if (span != null) {
+                WorkerSpans.tag(span, tags);
+                WorkerSpans.end(span, failure);
+            } else {
+                // The review began before this worker took the run: a span of its own at completion.
+                WorkerSpans.point("agent.tool_review " + toolName, tags, failure);
+            }
         } catch (Exception e) {
             LOGGER.debug("Failed to record the review of tool '{}'", toolName, e);
         }
@@ -204,11 +206,9 @@ public final class AgentStepTelemetry {
         Map<String, String> tags = new LinkedHashMap<>();
         String argumentsText = ActivityContentLog.render(arguments);
         tags.put(GEN_AI_TOOL_CALL_ARGUMENTS, argumentsText);
-        tags.put(GEN_AI_TOOL_ARGUMENTS, argumentsText);
         if (!failed) {
             String result = ActivityContentLog.cut(outputText(output));
             tags.put(GEN_AI_TOOL_CALL_RESULT, result);
-            tags.put(GEN_AI_TOOL_OUTPUT, result);
         }
         return tags;
     }

@@ -27,7 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
   - A review of a tool call is `request_human_approval`. A review raised by a failed tool call now has a span
     too; before, only an approval gate did.
+  - A review that timed out or failed is recorded as a failed step with error type `REVIEW_TIMEOUT` or
+    `REVIEW_FAILED`. Before, an approval gate counted it as a reviewer's `reject`.
   - The waits carry `wait_for_human_task`, `wait_for_event` and `wait_for_timer`.
+  - A side turn's model call (a chat answered while the agent is parked) now has an `agent.model_call` span and
+    counts in the `agent_model_called` metric.
   - An activity attempt's span is now a child of the tool call or model call that ran it. Before, it was a
     sibling of that step's span. A review raised by a failed tool call is a child of the tool call too.
 

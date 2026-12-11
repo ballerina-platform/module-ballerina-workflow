@@ -393,8 +393,6 @@ function testDurableAgentStepMetrics() returns error? {
                 "the tool's arguments are recorded");
         test:assertTrue((tool.tags["gen_ai.tool.call.result"] ?: "").includes("laptop is available"),
                 "the tool's result is recorded");
-        test:assertEquals(tool.tags["gen_ai.tool.arguments"], tool.tags["gen_ai.tool.call.arguments"]);
-        test:assertEquals(tool.tags["gen_ai.tool.output"], tool.tags["gen_ai.tool.call.result"]);
         // The work a step did sits under the step: the tool's attempt under the tool call, a model
         // attempt under a model call.
         mock:Span toolAttempt = check findSpan("activity obsAgentLookup", agentId);

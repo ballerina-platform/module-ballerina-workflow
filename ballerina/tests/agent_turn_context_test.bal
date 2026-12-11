@@ -171,6 +171,13 @@ function testASideTurnRecordsUnderTheRequestThatAskedIt() returns error? {
         runtime:sleep(0.5);
     }
     test:assertEquals(sideCalls.length(), 1, "the side turn's model call recorded under the request");
+    // The attempt hangs from the side turn's own model call step, as a turn of the loop's does.
+    mock:Span[] sideSteps = from mock:Span span in mock:getFinishedSpans("workflow")
+        where span.spanId == sideCalls[0].parentId
+        select span;
+    test:assertEquals(sideSteps.length(), 1, "the side turn's model call has a step span");
+    test:assertEquals(sideSteps[0].operationName, "agent.model_call llmChat");
+    test:assertEquals(sideSteps[0].parentId, request.spanId, "the step records under the request");
 
     check management:wakeAgent(agentId);
     // The park ends in the workflow task that takes the wake; "bye" sent before that would be a side turn too.

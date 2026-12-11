@@ -9,9 +9,30 @@ distribution-version = "2201.14.0"
 
 [[package]]
 org = "ballerina"
-name = "ai"
-version = "1.17.0"
+name = "a2a"
+version = "1.0.0"
 dependencies = [
+	{org = "ballerina", name = "auth"},
+	{org = "ballerina", name = "http"},
+	{org = "ballerina", name = "jballerina.java"},
+	{org = "ballerina", name = "jwt"},
+	{org = "ballerina", name = "lang.array"},
+	{org = "ballerina", name = "lang.runtime"},
+	{org = "ballerina", name = "log"},
+	{org = "ballerina", name = "oauth2"},
+	{org = "ballerina", name = "otel"},
+	{org = "ballerina", name = "time"},
+	{org = "ballerina", name = "url"},
+	{org = "ballerina", name = "uuid"},
+	{org = "ballerinai", name = "observe"}
+]
+
+[[package]]
+org = "ballerina"
+name = "ai"
+version = "1.18.0"
+dependencies = [
+	{org = "ballerina", name = "a2a"},
 	{org = "ballerina", name = "cache"},
 	{org = "ballerina", name = "constraint"},
 	{org = "ballerina", name = "crypto"},
@@ -36,6 +57,11 @@ dependencies = [
 	{org = "ballerina", name = "time"},
 	{org = "ballerina", name = "url"},
 	{org = "ballerina", name = "uuid"}
+]
+modules = [
+	{org = "ballerina", packageName = "ai", moduleName = "ai"},
+	{org = "ballerina", packageName = "ai", moduleName = "ai.intelligence"},
+	{org = "ballerina", packageName = "ai", moduleName = "ai.observe"}
 ]
 
 [[package]]
@@ -133,7 +159,7 @@ dependencies = [
 [[package]]
 org = "ballerina"
 name = "http"
-version = "2.18.2"
+version = "2.18.3"
 dependencies = [
 	{org = "ballerina", name = "auth"},
 	{org = "ballerina", name = "cache"},
@@ -373,7 +399,7 @@ dependencies = [
 [[package]]
 org = "ballerina"
 name = "otel"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
 	{org = "ballerina", name = "io"},
 	{org = "ballerina", name = "jballerina.java"},
@@ -452,7 +478,7 @@ modules = [
 [[package]]
 org = "ballerina"
 name = "url"
-version = "2.6.5"
+version = "2.6.6"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"}
 ]
@@ -503,6 +529,7 @@ org = "ballerina"
 name = "workflow_tests"
 version = "1.0.5"
 dependencies = [
+	{org = "ballerina", name = "ai"},
 	{org = "ballerina", name = "email"},
 	{org = "ballerina", name = "http"},
 	{org = "ballerina", name = "io"},

@@ -130,5 +130,11 @@ test.dependsOn ":workflow-ballerina:build"
 // up as an unexpected extra diagnostic. Ordering against the finalizer removes the
 // overlap; it adds no work, since the task is already in the graph.
 test.mustRunAfter ":workflow-ballerina:clearBirCache"
+// Tasks that run between that finalizer and these tests (the integration tests, in a publish build) compile
+// against ballerina/workflow and write its BIR cache again. A cached BIR fails to load when a dependency is
+// compiled from sources in the same build (ballerina-lang#44915), so start from the built package.
+test.doFirst {
+    delete file("${rootProject.projectDir}/target/ballerina-runtime/repo/cache/ballerina/workflow")
+}
 test.finalizedBy jacocoTestReport
 jacocoTestReport.dependsOn test

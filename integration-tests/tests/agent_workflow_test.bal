@@ -178,3 +178,15 @@ function testDurableAgentChatDriven() returns error? {
             "The waiting node completes in place when the event arrives");
     }
 }
+
+@test:Config {}
+function testDurableAgentToolRetriesBeforeReview() returns error? {
+    string agentId = check retryBeforeReviewAgent.run("Is the tablet in stock?");
+
+    string result = check retryBeforeReviewAgent.waitForResult(agentId, timeout = {seconds: 60});
+    test:assertEquals(result, "Stock check result: tablet is in stock",
+            "The automatic retries should recover the tool before any review is raised");
+    test:assertEquals(flakyStockAttemptCount(), 3, "The tool should run twice more after its first failure");
+    management:ReviewActivitySummary[] reviews = check management:listPendingReviewActivities(agentId);
+    test:assertEquals(reviews.length(), 0, "No review should be raised while automatic retries remain");
+}

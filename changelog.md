@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   client call, now open under that activity's span, in the run's trace. Before, each started a trace of its
   own. A durable agent's spans also carry its instance id as `gen_ai.conversation.id`.
   ([#9892](https://github.com/ballerina-platform/ballerina-library/issues/9892))
+- A `RetryBeforeReview` retry policy on a durable agent's activity now retries automatically before it raises
+  the review, as it does on a workflow's own activity call. Before, the first failure raised the review.
+  ([#10036](https://github.com/ballerina-platform/ballerina-library/issues/10036))
 
 ## [1.0.4] - 2026-11-16
 

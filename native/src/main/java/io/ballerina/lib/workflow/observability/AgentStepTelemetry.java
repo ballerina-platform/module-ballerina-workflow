@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.workflow.observability;
 
+import io.ballerina.runtime.api.utils.StringUtils;
 import io.opentelemetry.api.trace.Span;
 import io.temporal.workflow.Workflow;
 import io.temporal.workflow.WorkflowInfo;
@@ -31,6 +32,14 @@ import java.util.Map;
 public final class AgentStepTelemetry {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AgentStepTelemetry.class);
+    // OpenTelemetry GenAI attributes of a tool execution, as ballerina/ai writes them on its own tool spans.
+    static final String GEN_AI_OPERATION_NAME = "gen_ai.operation.name";
+    static final String GEN_AI_EXECUTE_TOOL = "execute_tool";
+    static final String GEN_AI_TOOL_NAME = "gen_ai.tool.name";
+    static final String GEN_AI_TOOL_TYPE = "gen_ai.tool.type";
+    static final String GEN_AI_TOOL_TYPE_FUNCTION = "function";
+    static final String GEN_AI_TOOL_ARGUMENTS = "gen_ai.tool.arguments";
+    static final String GEN_AI_TOOL_OUTPUT = "gen_ai.tool.output";
 
     private AgentStepTelemetry() {
     }
@@ -51,6 +60,11 @@ public final class AgentStepTelemetry {
 
     // Records one completed step; a no-op under replay. Must run on the workflow thread.
     public static void record(AgentStep step, Span span) {
+        record(step, span, null);
+    }
+
+    // As above, with tags only this call site knows, such as a tool call's content.
+    public static void record(AgentStep step, Span span, Map<String, String> extraTags) {
         try {
             if (Workflow.isReplaying()) {
                 return;
@@ -60,6 +74,9 @@ public final class AgentStepTelemetry {
             WorkflowSampleLog.agentStep(step, info.getWorkflowId(), info.getRunId());
             Map<String, String> tags = WorkerSpans.runTags(info);
             tags.putAll(stepTags(step));
+            if (extraTags != null) {
+                tags.putAll(extraTags);
+            }
             Throwable failure = step.failed() ? new AgentStepFailure(step.errorType()) : null;
             if (span != null) {
                 WorkerSpans.tag(span, tags);
@@ -77,7 +94,29 @@ public final class AgentStepTelemetry {
         WorkerSpans.end(span, failure);
     }
 
-    private static Map<String, String> stepTags(AgentStep step) {
+    // A tool call's arguments and output as GenAI attributes; null when activity content is not captured.
+    public static Map<String, String> toolContentTags(Object arguments, Object output, boolean failed) {
+        if (!ObservabilityNative.isActivityContentCaptured()) {
+            return null;
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put(GEN_AI_TOOL_ARGUMENTS, ActivityContentLog.render(arguments));
+        if (!failed) {
+            tags.put(GEN_AI_TOOL_OUTPUT, ActivityContentLog.cut(outputText(output)));
+        }
+        return tags;
+    }
+
+    // The output is a Ballerina value, which the runtime renders as JSON; anything it refuses reads as text.
+    private static String outputText(Object output) {
+        try {
+            return StringUtils.getJsonString(output);
+        } catch (RuntimeException e) {
+            return String.valueOf(output);
+        }
+    }
+
+    static Map<String, String> stepTags(AgentStep step) {
         Map<String, String> tags = new LinkedHashMap<>();
         tags.put("workflow.agent.step", step.event());
         if (!WorkflowMetrics.NONE.equals(step.activityType())) {
@@ -85,6 +124,12 @@ public final class AgentStepTelemetry {
         }
         if (!WorkflowMetrics.NONE.equals(step.toolName())) {
             tags.put("workflow.agent.tool", step.toolName());
+        }
+        if (AgentStep.EVENT_TOOL_CALLED.equals(step.event())) {
+            // What GenAI trace viewers look for: without these a durable agent's tool calls are not listed.
+            tags.put(GEN_AI_OPERATION_NAME, GEN_AI_EXECUTE_TOOL);
+            tags.put(GEN_AI_TOOL_NAME, step.toolName());
+            tags.put(GEN_AI_TOOL_TYPE, GEN_AI_TOOL_TYPE_FUNCTION);
         }
         if (!WorkflowMetrics.NONE.equals(step.dataName())) {
             tags.put("workflow.data.name", step.dataName());

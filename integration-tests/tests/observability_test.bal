@@ -383,6 +383,13 @@ function testDurableAgentStepMetrics() returns error? {
         test:assertTrue(hasOperation(story, "agent.tool_call obsAgentLookup"));
         test:assertTrue(hasOperation(story, "agent.task_wait obsSignoff"));
         test:assertTrue(hasOperation(story, "agent.model_call llmChat"));
+        // The tool span carries the GenAI attributes a trace viewer lists tool executions by.
+        mock:Span tool = check spanNamed(story, "agent.tool_call obsAgentLookup");
+        test:assertEquals(tool.tags["gen_ai.operation.name"], "execute_tool");
+        test:assertEquals(tool.tags["gen_ai.tool.name"], "obsAgentLookup");
+        test:assertEquals(tool.tags["gen_ai.tool.type"], "function");
+        test:assertTrue(tool.tags.hasKey("gen_ai.tool.arguments"), "the tool's arguments are recorded");
+        test:assertTrue(tool.tags.hasKey("gen_ai.tool.output"), "the tool's output is recorded");
         mock:Span timedOut = check spanNamed(story, "agent.event_wait obsGreenLight");
         test:assertEquals(timedOut.tags["error"], "true", "a wait that timed out is an error span");
         test:assertEquals(timedOut.tags["error.type"], "TIMEOUT");

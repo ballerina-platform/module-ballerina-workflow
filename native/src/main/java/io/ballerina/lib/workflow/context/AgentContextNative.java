@@ -1789,14 +1789,17 @@ public final class AgentContextNative {
             long failedAfter = Workflow.currentTimeMillis() - startedAt;
             String errorType = WorkflowMetrics.errorTypeOf(e);
             AgentStepTelemetry.record(modelCall ? AgentStep.modelCall(type, activityName, failedAfter, errorType)
-                    : AgentStep.toolCall(type, activityName, tool, failedAfter, errorType), span);
+                    : AgentStep.toolCall(type, activityName, tool, failedAfter, errorType), span,
+                    modelCall ? null : AgentStepTelemetry.toolContentTags(namedArgs, null, true));
             throw e;
         }
         long elapsed = Workflow.currentTimeMillis() - startedAt;
         String workflowType = Workflow.getInfo().getWorkflowType();
         AgentStepTelemetry.record(modelCall
                 ? AgentStep.modelCall(workflowType, activityName, elapsed, outcome.errorType())
-                : AgentStep.toolCall(workflowType, activityName, tool, elapsed, outcome.errorType()), span);
+                : AgentStep.toolCall(workflowType, activityName, tool, elapsed, outcome.errorType()), span,
+                modelCall ? null : AgentStepTelemetry.toolContentTags(namedArgs, outcome.value(),
+                        outcome.errorType() != null));
         return outcome.value();
     }
 

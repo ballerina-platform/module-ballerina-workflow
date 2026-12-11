@@ -71,13 +71,17 @@ public final class ActivityContentLog {
         }
     }
 
-    private static String render(Object value) {
+    static String render(Object value) {
         String text;
         try {
             text = MAPPER.writeValueAsString(value);
         } catch (Exception e) {
             text = String.valueOf(value);
         }
+        return cut(text);
+    }
+
+    static String cut(String text) {
         if (text.length() > MAX_CHARS) {
             return text.substring(0, MAX_CHARS) + "…(" + (text.length() - MAX_CHARS) + " more chars)";
         }

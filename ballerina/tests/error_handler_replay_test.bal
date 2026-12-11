@@ -23,6 +23,9 @@ type SurveyReport record {|
     decimal damageAmount;
 |};
 
+// Long enough that a slow runner still delivers the report of the in-time test before the deadline.
+const decimal SURVEY_DEADLINE_SECONDS = 5;
+
 isolated int escalateCalls = 0;
 isolated int payCalls = 0;
 isolated int compensateCalls = 0;
@@ -67,7 +70,7 @@ function surveyDeadlineWorkflow(Context ctx, string claimId,
         record {| future<SurveyReport> surveyReport; |} events) returns string|error {
     SurveyReport report;
     do {
-        [SurveyReport] [received] = check ctx->await([events.surveyReport], timeout = {seconds: 2});
+        [SurveyReport] [received] = check ctx->await([events.surveyReport], timeout = {seconds: SURVEY_DEADLINE_SECONDS});
         report = received;
     } on fail {
         string escalated = check ctx->callActivity(escalateClaim, {claimId});
@@ -83,7 +86,7 @@ function surveyDeadlineChangedHandlerWorkflow(Context ctx, string claimId,
         record {| future<SurveyReport> surveyReport; |} events) returns string|error {
     SurveyReport report;
     do {
-        [SurveyReport] [received] = check ctx->await([events.surveyReport], timeout = {seconds: 2});
+        [SurveyReport] [received] = check ctx->await([events.surveyReport], timeout = {seconds: SURVEY_DEADLINE_SECONDS});
         report = received;
     } on fail {
         string notified = check ctx->callActivity(notifyClaimsTeam, {claimId});

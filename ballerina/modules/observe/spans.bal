@@ -268,9 +268,9 @@ public isolated distinct class TaskDecisionSpan {
             content: contentJson
         };
         if metricSamplesPublished {
-            writeOrRetry(writeDecisionSample, entry, err);
+            writeOrRetry(writeDecisionSample, DECISION_SAMPLE, entry, err);
         }
-        writeOrRetry(writeDecisionAudit, entry, err);
+        writeOrRetry(writeDecisionAudit, DECISION_AUDIT_ENTRY, entry, err);
     }
 }
 
@@ -291,16 +291,21 @@ type DecisionAudit readonly & record {|
     string? content;
 |};
 
+// What a lost write was, in the fallback line: the audit entry and the metric sample are written separately.
+const DECISION_AUDIT_ENTRY = "decision audit entry";
+const DECISION_SAMPLE = "decision metric sample";
+
 // The decision already stands, so a log line that panics must not fail it. The runtime can refuse the first
 // concurrent key-value log lines of a process (ballerina-lang#44895); a second attempt then succeeds.
-isolated function writeOrRetry(isolated function (DecisionAudit, error?) write, DecisionAudit entry, error? err) {
+isolated function writeOrRetry(isolated function (DecisionAudit, error?) write, string what, DecisionAudit entry,
+        error? err) {
     error? failure = trap write(entry, err);
     if failure is error {
         failure = trap write(entry, err);
     }
     if failure is error {
-        // No key-values: those are what the runtime refuses. The lost entry stays visible by its task id.
-        failure = trap log:printError(string `decision audit entry not written for task '${entry.taskId}' ` +
+        // No key-values: those are what the runtime refuses. The lost line stays visible by its task id.
+        failure = trap log:printError(string `${what} not written for task '${entry.taskId}' ` +
                 string `(action ${entry.action}, outcome ${entry.outcome}): ${failure.message()}`);
     }
 }

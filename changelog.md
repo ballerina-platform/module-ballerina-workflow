@@ -19,10 +19,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
-- A durable agent's tool calls now show as tool executions in GenAI trace viewers. The `agent.tool_call` span
-  carries the OpenTelemetry GenAI attributes `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name` and
-  `gen_ai.tool.type`, and, when activity content is captured, `gen_ai.tool.arguments` and `gen_ai.tool.output`.
-  Before, it carried only `workflow.agent.tool`.
+- A durable agent's steps now show in GenAI trace viewers. Before, their spans carried only `workflow.*`
+  attributes.
+  - A tool call follows the OpenTelemetry execute-tool span. The span is renamed from `agent.tool_call <tool>`
+    to `execute_tool <tool>` and carries `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name`,
+    `gen_ai.tool.type` and `gen_ai.tool.call.id`. When activity content is captured it also carries
+    `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+  - A review of a tool call is `request_human_approval`. A review raised by a failed tool call now has a span
+    too; before, only an approval gate did.
+  - The waits carry `wait_for_human_task`, `wait_for_event` and `wait_for_timer`.
 
 - Calls observed inside an activity, such as a durable agent's model call through `ballerina/ai` or an HTTP
   client call, now open under that activity's span, in the run's trace. Before, each started a trace of its

@@ -13,7 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   work it caused. The run itself, its waits, and turns sent outside any span stay in the instance's own trace.
   ([#190](https://github.com/ballerina-platform/module-ballerina-workflow/pull/190))
 
+### Changed
+
+- Updated the `ballerina/ai` dependency to 1.18.0.
+
 ### Fixed
+
+- A durable agent's tool calls now show as tool executions in GenAI trace viewers. The `agent.tool_call` span
+  carries the OpenTelemetry GenAI attributes `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name` and
+  `gen_ai.tool.type`, and, when activity content is captured, `gen_ai.tool.arguments` and `gen_ai.tool.output`.
+  Before, it carried only `workflow.agent.tool`.
 
 - Calls observed inside an activity, such as a durable agent's model call through `ballerina/ai` or an HTTP
   client call, now open under that activity's span, in the run's trace. Before, each started a trace of its

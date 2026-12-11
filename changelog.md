@@ -20,6 +20,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   own. A durable agent's spans also carry its instance id as `gen_ai.conversation.id`.
   ([#9892](https://github.com/ballerina-platform/ballerina-library/issues/9892))
 
+- A task decision that the engine accepted no longer returns an error when its audit log line fails.
+  Before, decisions made at the same moment as the process's first key-value log lines could fail with
+  `InvalidUpdate: modification not allowed on readonly value`, a runtime race
+  ([ballerina-lang#44895](https://github.com/ballerina-platform/ballerina-lang/issues/44895)). The audit
+  entry and the metric sample are now written again once if that happens. If the second write also fails,
+  a plain error log line names the task whose entry was lost.
+  ([#9725](https://github.com/ballerina-platform/ballerina-library/issues/9725))
+
+- A durable agent turn that records in the trace of the request that sent it now keeps that request's
+  sampling decision, and links back to the agent run's span. The first turn of an agent started from inside a
+  span, a turn sent with `workflow:sendData`, and a chat message answered while the agent is parked now
+  record in the sender's trace too.
+  ([#9900](https://github.com/ballerina-platform/ballerina-library/issues/9900))
+
 ## [1.0.4] - 2026-11-16
 
 ### Changed

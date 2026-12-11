@@ -2061,6 +2061,8 @@ public final class WorkflowWorkerNative {
         private String workflowType;
         private Span runSpan;
         private Map<String, String> runTraceContext;
+        // The span that started this run, when an agent's start header carried one: its first turn records there.
+        private Map<String, String> starterTraceContext;
 
         /**
          * No-arg constructor required by Temporal for dynamic workflows.
@@ -2068,7 +2070,7 @@ public final class WorkflowWorkerNative {
         public BallerinaWorkflowAdapter() {
             // A signal delivered in the first workflow task is handled before execute() runs, and a signal
             // handler's thread carries the start header's context, not the run span's: keep the run's here.
-            runTraceContext = TraceContextPropagator.current();
+            runTraceContext = WorkerSpans.withoutSender(TraceContextPropagator.current());
             // Register a dynamic signal handler that handles all signals
             Workflow.registerListener(
                     (io.temporal.workflow.DynamicSignalHandler) (signalName, encodedArgs) -> {
@@ -2246,7 +2248,9 @@ public final class WorkflowWorkerNative {
                         // Record the signal in the wrapper so futures can be completed
                         // If remote method was invoked, record its result; otherwise record the signal data
                         Object resultToRecord = remoteMethodInvoked ? signalResult : signalData;
-                        signalWrapper.recordSignal(signalName, resultToRecord);
+                        // A client sendData to an agent carries its sender's trace context as a second argument.
+                        signalWrapper.recordSignal(signalName, resultToRecord,
+                                WorkerSpans.senderContextOf(encodedArgs, 1));
                         LOGGER.debug("[JWorkflowAdapter] Signal {} recorded in wrapper", signalName);
                     }
                                      );
@@ -2318,7 +2322,7 @@ public final class WorkflowWorkerNative {
                             if (info.sideTurnEligible(eventName)) {
                                 info.setSideTurnActive(true);
                                 try {
-                                    return AgentContextNative.sideTurnAnswer(info, payload);
+                                    return AgentContextNative.sideTurnAnswer(info, payload, senderContext);
                                 } finally {
                                     info.setSideTurnActive(false);
                                 }
@@ -2420,8 +2424,15 @@ public final class WorkflowWorkerNative {
         public Object execute(EncodedValues args) {
             io.temporal.workflow.WorkflowInfo workflowInfo = Workflow.getInfo();
             String executingType = workflowInfo.getWorkflowType();
+            Map<String, String> header = TraceContextPropagator.current();
+            starterTraceContext = WorkerSpans.senderOfStart(header);
+            // The starter's span is for this run's first turn only: what the run propagates must not carry it.
+            Map<String, String> ownContext = WorkerSpans.withoutSender(header);
+            if (ownContext != header) {
+                TraceContextPropagator.setCurrent(ownContext);
+            }
             if (runTraceContext == null) {
-                runTraceContext = TraceContextPropagator.current();
+                runTraceContext = ownContext;
             }
             if (runTraceContext == null) {
                 // No header reached this run: what it schedules still joins the root's derived trace.
@@ -2838,6 +2849,7 @@ public final class WorkflowWorkerNative {
                             temporalInfo.getWorkflowId(), temporalInfo.getWorkflowType(),
                             signalWrapper, new HashSet<>());
             this.agentContextInfo = agentInfo;
+            agentInfo.beginFirstTurn(starterTraceContext);
             return ValueCreator.createHandleValue(agentInfo);
         }
 

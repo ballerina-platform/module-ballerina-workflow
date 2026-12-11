@@ -22,6 +22,7 @@ import io.ballerina.runtime.api.utils.StringUtils;
 import io.opentelemetry.api.trace.Span;
 import io.temporal.workflow.Workflow;
 import io.temporal.workflow.WorkflowInfo;
+import io.temporal.workflow.WorkflowLocal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,11 +36,26 @@ public final class AgentStepTelemetry {
     // OpenTelemetry GenAI attributes of a tool execution, as ballerina/ai writes them on its own tool spans.
     static final String GEN_AI_OPERATION_NAME = "gen_ai.operation.name";
     static final String GEN_AI_EXECUTE_TOOL = "execute_tool";
+    // ballerina/ai's operation name for a pause on a person's approval; not in the OpenTelemetry specification.
+    static final String GEN_AI_REQUEST_HUMAN_APPROVAL = "request_human_approval";
+    // A wait ends on something outside the agent, so it is no tool execution; the specification names no such
+    // operation, so these names are the module's own.
+    static final String GEN_AI_WAIT_FOR_HUMAN_TASK = "wait_for_human_task";
+    static final String GEN_AI_WAIT_FOR_EVENT = "wait_for_event";
+    static final String GEN_AI_WAIT_FOR_TIMER = "wait_for_timer";
     static final String GEN_AI_TOOL_NAME = "gen_ai.tool.name";
     static final String GEN_AI_TOOL_TYPE = "gen_ai.tool.type";
     static final String GEN_AI_TOOL_TYPE_FUNCTION = "function";
+    static final String GEN_AI_TOOL_CALL_ID = "gen_ai.tool.call.id";
+    static final String GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments";
+    static final String GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result";
+    // ballerina/ai's names for the same content; kept beside the specification's so both readers find it.
     static final String GEN_AI_TOOL_ARGUMENTS = "gen_ai.tool.arguments";
     static final String GEN_AI_TOOL_OUTPUT = "gen_ai.tool.output";
+    static final String REVIEW_TRIGGER = "workflow.review.trigger";
+    static final String REVIEW_TRIGGER_ON_FAILURE = "on_failure";
+    // The id the model gave the tool call being dispatched; telemetry only, it reaches no workflow command.
+    private static final WorkflowLocal<String> TOOL_CALL_ID = WorkflowLocal.withCachedInitial(() -> "");
 
     private AgentStepTelemetry() {
     }
@@ -55,6 +71,48 @@ public final class AgentStepTelemetry {
         } catch (Exception e) {
             LOGGER.debug("Failed to open agent step span '{}'", operation, e);
             return null;
+        }
+    }
+
+    // Names the tool call the agent loop is dispatching, or clears it with null.
+    public static void setToolCallId(String callId) {
+        try {
+            TOOL_CALL_ID.set(callId == null ? "" : callId);
+        } catch (Exception e) {
+            LOGGER.debug("Failed to keep the tool call id", e);
+        }
+    }
+
+    // A review a failed tool call raised was decided: a span only, since the step's metric counts gated calls.
+    public static void recordFailureReview(Span span, String toolName, String taskName, String action,
+                                           Throwable failure) {
+        try {
+            if (span == null || Workflow.isReplaying()) {
+                return;
+            }
+            Map<String, String> tags = WorkerSpans.runTags(Workflow.getInfo());
+            tags.put("workflow.agent.step", AgentStep.EVENT_TOOL_REVIEWED);
+            tags.put("workflow.agent.tool", toolName);
+            tags.put("workflow.task.name", taskName);
+            if (action != null) {
+                tags.put("workflow.task.action", action);
+            }
+            tags.put(REVIEW_TRIGGER, REVIEW_TRIGGER_ON_FAILURE);
+            tags.put(GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_HUMAN_APPROVAL);
+            tags.put(GEN_AI_TOOL_NAME, toolName);
+            tags.put(GEN_AI_TOOL_TYPE, GEN_AI_TOOL_TYPE_FUNCTION);
+            putToolCallId(tags);
+            WorkerSpans.tag(span, tags);
+            WorkerSpans.end(span, failure);
+        } catch (Exception e) {
+            LOGGER.debug("Failed to record the review of tool '{}'", toolName, e);
+        }
+    }
+
+    private static void putToolCallId(Map<String, String> tags) {
+        String callId = TOOL_CALL_ID.get();
+        if (callId != null && !callId.isEmpty()) {
+            tags.put(GEN_AI_TOOL_CALL_ID, callId);
         }
     }
 
@@ -74,6 +132,9 @@ public final class AgentStepTelemetry {
             WorkflowSampleLog.agentStep(step, info.getWorkflowId(), info.getRunId());
             Map<String, String> tags = WorkerSpans.runTags(info);
             tags.putAll(stepTags(step));
+            if (tags.containsKey(GEN_AI_TOOL_NAME)) {
+                putToolCallId(tags);
+            }
             if (extraTags != null) {
                 tags.putAll(extraTags);
             }
@@ -100,9 +161,13 @@ public final class AgentStepTelemetry {
             return null;
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        tags.put(GEN_AI_TOOL_ARGUMENTS, ActivityContentLog.render(arguments));
+        String argumentsText = ActivityContentLog.render(arguments);
+        tags.put(GEN_AI_TOOL_CALL_ARGUMENTS, argumentsText);
+        tags.put(GEN_AI_TOOL_ARGUMENTS, argumentsText);
         if (!failed) {
-            tags.put(GEN_AI_TOOL_OUTPUT, ActivityContentLog.cut(outputText(output)));
+            String result = ActivityContentLog.cut(outputText(output));
+            tags.put(GEN_AI_TOOL_CALL_RESULT, result);
+            tags.put(GEN_AI_TOOL_OUTPUT, result);
         }
         return tags;
     }
@@ -125,9 +190,13 @@ public final class AgentStepTelemetry {
         if (!WorkflowMetrics.NONE.equals(step.toolName())) {
             tags.put("workflow.agent.tool", step.toolName());
         }
-        if (AgentStep.EVENT_TOOL_CALLED.equals(step.event())) {
-            // What GenAI trace viewers look for: without these a durable agent's tool calls are not listed.
-            tags.put(GEN_AI_OPERATION_NAME, GEN_AI_EXECUTE_TOOL);
+        // What GenAI trace viewers look for: without an operation name a durable agent's steps are not listed.
+        String operation = genAiOperationOf(step);
+        if (operation != null) {
+            tags.put(GEN_AI_OPERATION_NAME, operation);
+        }
+        boolean namesTool = GEN_AI_EXECUTE_TOOL.equals(operation) || GEN_AI_REQUEST_HUMAN_APPROVAL.equals(operation);
+        if (namesTool && !WorkflowMetrics.NONE.equals(step.toolName())) {
             tags.put(GEN_AI_TOOL_NAME, step.toolName());
             tags.put(GEN_AI_TOOL_TYPE, GEN_AI_TOOL_TYPE_FUNCTION);
         }
@@ -142,6 +211,25 @@ public final class AgentStepTelemetry {
         }
         tags.put("workflow.step.duration.seconds", String.valueOf(step.durationMillis() / 1000.0));
         return tags;
+    }
+
+    // The GenAI operation a step is: a tool execution, a pause on a person's approval, or a wait on something
+    // outside the agent. Null for a model call, which the model provider records as its own chat span.
+    static String genAiOperationOf(AgentStep step) {
+        switch (step.event()) {
+            case AgentStep.EVENT_TOOL_CALLED:
+                return GEN_AI_EXECUTE_TOOL;
+            case AgentStep.EVENT_TOOL_REVIEWED:
+                return GEN_AI_REQUEST_HUMAN_APPROVAL;
+            case AgentStep.EVENT_TASK_AWAITED:
+                return GEN_AI_WAIT_FOR_HUMAN_TASK;
+            case AgentStep.EVENT_EVENT_RECEIVED:
+                return GEN_AI_WAIT_FOR_EVENT;
+            case AgentStep.EVENT_SLEPT:
+                return GEN_AI_WAIT_FOR_TIMER;
+            default:
+                return null;
+        }
     }
 
     // A step's failure as the span sees it: the type the step reported, no stack.

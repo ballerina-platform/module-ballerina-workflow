@@ -1757,6 +1757,11 @@ public final class AgentContextNative {
         return executeActivity(activityName, namedArgs, td, retryPolicy, AGENT_TOOL_SITE_PREFIX + toolName, toolName);
     }
 
+    // Tells the step telemetry which tool call the loop is dispatching; nil clears it.
+    public static void setToolCallId(Object callId) {
+        AgentStepTelemetry.setToolCallId(callId instanceof BString id ? id.getValue() : null);
+    }
+
     private static Map<String, Object> argsToJavaMap(BMap<BString, Object> args) {
         Map<String, Object> namedArgs = new HashMap<>();
         for (BString key : args.getKeys()) {
@@ -1776,11 +1781,11 @@ public final class AgentContextNative {
         boolean modelCall = MODEL_ACTIVITIES.contains(activityName);
         String tool = toolName != null ? toolName : activityName;
         Span span = AgentStepTelemetry.begin(
-                modelCall ? "agent.model_call " + activityName : "agent.tool_call " + tool);
+                modelCall ? "agent.model_call " + activityName : "execute_tool " + tool);
         long startedAt = Workflow.currentTimeMillis();
         ActivityOutcome outcome;
         try {
-            outcome = runActivity(activityName, namedArgs, td, retryPolicy, site);
+            outcome = runActivity(activityName, namedArgs, td, retryPolicy, site, tool);
         } catch (NonDeterministicException e) {
             AgentStepTelemetry.abandon(span, e);
             throw e;
@@ -1816,7 +1821,7 @@ public final class AgentContextNative {
 
     @SuppressWarnings("unchecked")
     private static ActivityOutcome runActivity(String activityName, Map<String, Object> namedArgs, BTypedesc td,
-                                               Object retryPolicy, String site) {
+                                               Object retryPolicy, String site, String toolName) {
         String workflowType = Workflow.getInfo().getWorkflowType();
         String fullActivityName = ActivityNaming.activityTypeFor(workflowType, activityName);
         // Both retry-policy records are mappings, so a HumanReview is told from an AutoRetry
@@ -1876,9 +1881,18 @@ public final class AgentContextNative {
                 // Manual retry: a human reviews the failure and decides. The declaration is
                 // honoured here as it is on a workflow's own callActivity — its roles used to
                 // be dropped on this path, so an agent tool's review was answerable by anyone.
-                Map<String, Object> decision = WorkflowContextNative.startReviewActivity(
-                        TaskKeys.TRIGGER_ON_FAILURE, ActivityNaming.reviewTaskNameFor(workflowType, activityName),
-                        fullActivityName, currentArgs, errorMsg, reviewPolicy, stepId);
+                String reviewTaskName = ActivityNaming.reviewTaskNameFor(workflowType, activityName);
+                Span reviewSpan = AgentStepTelemetry.begin("agent.tool_review " + toolName);
+                Map<String, Object> decision = null;
+                try {
+                    decision = WorkflowContextNative.startReviewActivity(TaskKeys.TRIGGER_ON_FAILURE,
+                            reviewTaskName, fullActivityName, currentArgs, errorMsg, reviewPolicy, stepId);
+                } finally {
+                    // No decision means the review itself failed or was cancelled: the span ends as an error.
+                    AgentStepTelemetry.recordFailureReview(reviewSpan, toolName, reviewTaskName,
+                            decision == null ? null : String.valueOf(decision.getOrDefault("action", "reject")),
+                            decision == null ? new IllegalStateException("review not decided") : null);
+                }
                 String action = decision.containsKey("action") ? String.valueOf(decision.get("action")) : "reject";
                 if ("proceed".equals(action)) {
                     continue;

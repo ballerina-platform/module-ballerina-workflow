@@ -380,21 +380,36 @@ function testDurableAgentStepMetrics() returns error? {
         // span naming the timeout), the tool, the task it handed to a person, and the model calls.
         mock:Span[] story = check workerSpansOf(agentId, 6);
         test:assertTrue(hasOperation(story, "agent.sleep"));
-        test:assertTrue(hasOperation(story, "agent.tool_call obsAgentLookup"));
+        test:assertTrue(hasOperation(story, "execute_tool obsAgentLookup"));
         test:assertTrue(hasOperation(story, "agent.task_wait obsSignoff"));
         test:assertTrue(hasOperation(story, "agent.model_call llmChat"));
         // The tool span carries the GenAI attributes a trace viewer lists tool executions by.
-        mock:Span tool = check spanNamed(story, "agent.tool_call obsAgentLookup");
+        mock:Span tool = check spanNamed(story, "execute_tool obsAgentLookup");
         test:assertEquals(tool.tags["gen_ai.operation.name"], "execute_tool");
         test:assertEquals(tool.tags["gen_ai.tool.name"], "obsAgentLookup");
         test:assertEquals(tool.tags["gen_ai.tool.type"], "function");
-        test:assertTrue(tool.tags.hasKey("gen_ai.tool.arguments"), "the tool's arguments are recorded");
-        test:assertTrue(tool.tags.hasKey("gen_ai.tool.output"), "the tool's output is recorded");
+        test:assertEquals(tool.tags["gen_ai.tool.call.id"], "obs-3", "the model's tool call id is recorded");
+        test:assertTrue((tool.tags["gen_ai.tool.call.arguments"] ?: "").includes("laptop"),
+                "the tool's arguments are recorded");
+        test:assertTrue((tool.tags["gen_ai.tool.call.result"] ?: "").includes("laptop is available"),
+                "the tool's result is recorded");
+        test:assertEquals(tool.tags["gen_ai.tool.arguments"], tool.tags["gen_ai.tool.call.arguments"]);
+        test:assertEquals(tool.tags["gen_ai.tool.output"], tool.tags["gen_ai.tool.call.result"]);
         mock:Span timedOut = check spanNamed(story, "agent.event_wait obsGreenLight");
         test:assertEquals(timedOut.tags["error"], "true", "a wait that timed out is an error span");
         test:assertEquals(timedOut.tags["error.type"], "TIMEOUT");
         test:assertEquals(timedOut.tags["workflow.data.name"], "obsGreenLight");
         mock:Span task = check spanNamed(story, "agent.task_wait obsSignoff");
+        // A wait ends on something outside the agent: its own operation, and no tool name.
+        test:assertEquals(task.tags["gen_ai.operation.name"], "wait_for_human_task");
+        test:assertFalse(task.tags.hasKey("gen_ai.tool.name"), "a human task wait is not a tool execution");
+        test:assertEquals(timedOut.tags["gen_ai.operation.name"], "wait_for_event");
+        test:assertFalse(timedOut.tags.hasKey("gen_ai.tool.name"), "an event wait is not a tool execution");
+        mock:Span sleepSpan = check spanNamed(story, "agent.sleep");
+        test:assertEquals(sleepSpan.tags["gen_ai.operation.name"], "wait_for_timer");
+        test:assertFalse(sleepSpan.tags.hasKey("gen_ai.tool.name"), "a sleep is not a tool execution");
+        mock:Span modelCall = check spanNamed(story, "agent.model_call llmChat");
+        test:assertFalse(modelCall.tags.hasKey("gen_ai.operation.name"), "a model call is not a tool execution");
         test:assertEquals(task.tags["workflow.task.name"], "observabilityAgent.obsSignoff");
         mock:Span startSpan = check findSpan("start_agent observabilityAgent", agentId);
         foreach mock:Span span in story {
@@ -512,6 +527,32 @@ function spanInTree(string operationName, string rootInstanceId) returns mock:Sp
 
 function hasOperation(mock:Span[] spans, string operationName) returns boolean {
     return spans.some(span => span.operationName == operationName);
+}
+
+@test:Config {}
+function testReviewRaisedByAFailedAgentToolIsAHumanApprovalSpan() returns error? {
+    if !observe:isTracingEnabled() {
+        return;
+    }
+    string agentId = check observabilityReviewAgent.run("Is the laptop available?");
+    management:ReviewActivitySummary review = check waitForPendingReviewActivity(agentId);
+    check management:completeReviewActivity(review.taskId, {action: "proceed"}, callerRoles = ["OBS_REVIEWER"],
+            userId = "obs-reviewer");
+    string result = check observabilityReviewAgent.waitForResult(agentId, timeout = {seconds: 60});
+    test:assertEquals(result, "obs review agent done");
+
+    mock:Span[] story = check workerSpansOf(agentId, 4);
+    mock:Span reviewSpan = check spanNamed(story, "agent.tool_review obsFailingLookup");
+    test:assertEquals(reviewSpan.tags["gen_ai.operation.name"], "request_human_approval");
+    test:assertEquals(reviewSpan.tags["gen_ai.tool.name"], "obsFailingLookup");
+    test:assertEquals(reviewSpan.tags["gen_ai.tool.call.id"], "obs-review-1");
+    test:assertEquals(reviewSpan.tags["workflow.review.trigger"], "on_failure");
+    test:assertEquals(reviewSpan.tags["workflow.task.action"], "proceed");
+    // The tool call covers the failed attempt, the review and the attempt that recovered.
+    mock:Span tool = check spanNamed(story, "execute_tool obsFailingLookup");
+    test:assertEquals(tool.tags["gen_ai.operation.name"], "execute_tool");
+    test:assertEquals(tool.tags["gen_ai.tool.call.id"], "obs-review-1");
+    test:assertFalse(tool.tags.hasKey("error"), "the call recovered after the review");
 }
 
 function spanNamed(mock:Span[] spans, string operationName) returns mock:Span|error {

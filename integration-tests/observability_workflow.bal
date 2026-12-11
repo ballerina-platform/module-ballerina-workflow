@@ -167,3 +167,55 @@ final workflow:DurableAgent observabilityAgent = check new ({
     },
     eventTimeout: {seconds: 2}
 });
+
+isolated int obsFailingLookupAttempts = 0;
+
+# Fails on its first attempt, so the review its retry policy declares is raised.
+# + item - Item to look up
+# + return - Availability text, or an error on the first attempt
+@workflow:Activity
+isolated function obsFailingLookup(string item) returns string|error {
+    lock {
+        obsFailingLookupAttempts += 1;
+        if obsFailingLookupAttempts == 1 {
+            return error("Lookup service unavailable");
+        }
+    }
+    return item + " is available";
+}
+
+// Scripted: one call of the failing tool, then the answer.
+isolated client class ObsReviewAgentMockModelProvider {
+    *ai:ModelProvider;
+
+    isolated remote function chat(ai:ChatMessage[]|ai:ChatUserMessage messages,
+            ai:ChatCompletionFunctions[] tools = [], string? stop = ())
+            returns ai:ChatAssistantMessage|ai:Error {
+        if messages is ai:ChatMessage[] {
+            foreach ai:ChatMessage message in messages {
+                if message is ai:ChatFunctionMessage {
+                    return {role: ai:ASSISTANT, content: "obs review agent done"};
+                }
+            }
+        }
+        return {
+            role: ai:ASSISTANT,
+            toolCalls: [{name: "obsFailingLookup", arguments: {"item": "laptop"}, id: "obs-review-1"}]
+        };
+    }
+
+    isolated remote function generate(ai:Prompt prompt, typedesc<anydata> td = <>)
+            returns td|ai:Error = @java:Method {
+        'class: "io.ballerina.lib.workflow.test.TestNatives",
+        name: "mockGenerate"
+    } external;
+}
+
+final ObsReviewAgentMockModelProvider obsReviewAgentMockModel = new;
+
+# A tool whose failure raises a review, so that review's telemetry can be observed.
+final workflow:DurableAgent observabilityReviewAgent = check new ({
+    systemPrompt: {role: "", instructions: "Look the item up."},
+    model: obsReviewAgentMockModel,
+    activities: [{activity: obsFailingLookup, retryPolicy: {userRoles: "OBS_REVIEWER"}}]
+});

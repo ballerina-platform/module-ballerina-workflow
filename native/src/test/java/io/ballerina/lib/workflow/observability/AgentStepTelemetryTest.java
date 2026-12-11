@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,6 +18,10 @@
 
 package io.ballerina.lib.workflow.observability;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -64,6 +68,34 @@ public class AgentStepTelemetryTest {
                 "chargeCard", "stockAgent.chargeCard", "proceed", 12, null));
         Assert.assertEquals(tags.get(AgentStepTelemetry.GEN_AI_OPERATION_NAME), "request_human_approval");
         Assert.assertEquals(tags.get(AgentStepTelemetry.GEN_AI_TOOL_NAME), "chargeCard");
+    }
+
+    // No reviewer decided a review that timed out or failed, though both come back as a reject.
+    @Test
+    public void testAReviewNoPersonDecidedIsAnError() {
+        Assert.assertEquals(AgentStepTelemetry.undecidedReviewOf(null), "REVIEW_NOT_DECIDED");
+        Assert.assertEquals(AgentStepTelemetry.undecidedReviewOf(
+                Map.of("action", "reject", "timedOut", true)), "REVIEW_TIMEOUT");
+        Assert.assertEquals(AgentStepTelemetry.undecidedReviewOf(
+                Map.of("action", "reject", "failed", true)), "REVIEW_FAILED");
+        Assert.assertNull(AgentStepTelemetry.undecidedReviewOf(Map.of("action", "reject")));
+        Assert.assertNull(AgentStepTelemetry.undecidedReviewOf(Map.of("action", "proceed")));
+    }
+
+    // What a step schedules carries the step's span as its parent, and keeps the root and link it was given.
+    @Test
+    public void testAStepsContextKeepsTheRootAndLinkItWasGiven() {
+        Span step = Span.wrap(SpanContext.create("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331",
+                TraceFlags.getSampled(), TraceState.getDefault()));
+        Map<String, String> carried = Map.of(WorkerSpans.TRACE_ID, "0af7651916cd43dd8448eb211c80319c",
+                WorkerSpans.SPAN_ID, "00f067aa0ba902b7", WorkerSpans.ROOT_INSTANCE_ID, "agent-1",
+                WorkerSpans.LINK_TRACE_ID, "4bf92f3577b34da6a3ce929d0e0e4736",
+                WorkerSpans.LINK_SPAN_ID, "53995c3f42cd8ad8");
+        Map<String, String> own = WorkerSpans.under(step, carried);
+        Assert.assertEquals(own.get(WorkerSpans.SPAN_ID), "b7ad6b7169203331");
+        Assert.assertEquals(own.get(WorkerSpans.ROOT_INSTANCE_ID), "agent-1");
+        Assert.assertEquals(own.get(WorkerSpans.LINK_SPAN_ID), "53995c3f42cd8ad8");
+        Assert.assertNull(WorkerSpans.under(null, carried), "a step with no span leaves the context alone");
     }
 
     private static void assertWait(AgentStep step, String operation) {

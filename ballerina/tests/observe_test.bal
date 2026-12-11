@@ -217,11 +217,13 @@ function testWorkflowSpanSurfaceEndToEnd() returns error? {
     test:assertEquals(runSpan.parentId, startSpan.parentId, "the run and its start hang from the same anchor");
     foreach mock:Span span in story {
         // A data event delivered in the run's first task is handled before the run span opens.
-        if span.spanId != runSpan.spanId && !span.operationName.startsWith("workflow.data_received") {
+        if span.spanId != runSpan.spanId && !span.operationName.startsWith("workflow.data_received")
+                && !span.operationName.startsWith("activity ") {
             test:assertEquals(span.parentId, runSpan.spanId,
                     string `'${span.operationName}' should nest under the run span`);
         }
     }
+    check assertAttemptsNestUnderTheirModelCall(story);
 }
 
 @test:Config {
@@ -285,10 +287,26 @@ function testAgentTurnRecordsUnderTheSendersSpan() returns error? {
     test:assertTrue(hasOperation(turnSpans, "agent.model_call llmChat"), "the turn's model call joins the sender's trace");
     test:assertTrue(hasOperation(turnSpans, "activity llmChat"), "the turn's activities join the sender's trace");
     foreach mock:Span span in turnSpans {
-        test:assertEquals(span.parentId, request.spanId,
-                string `'${span.operationName}' should nest under the sender's span`);
+        if !span.operationName.startsWith("activity ") {
+            test:assertEquals(span.parentId, request.spanId,
+                    string `'${span.operationName}' should nest under the sender's span`);
+        }
         test:assertFalse(span.operationName.startsWith("agent.event_wait"),
                 "a wait between turns stays in the run's own trace");
+    }
+    check assertAttemptsNestUnderTheirModelCall(turnSpans);
+}
+
+// A model call's attempt is the child of the step that ran it, not its sibling.
+function assertAttemptsNestUnderTheirModelCall(mock:Span[] spans) returns error? {
+    string[] modelCalls = from mock:Span span in spans
+        where span.operationName == "agent.model_call llmChat"
+        select span.spanId;
+    foreach mock:Span span in spans {
+        if span.operationName == "activity llmChat" {
+            test:assertTrue(modelCalls.indexOf(span.parentId) !is (),
+                    "a model call's attempt should nest under its model call span");
+        }
     }
 }
 

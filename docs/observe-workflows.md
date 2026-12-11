@@ -151,10 +151,15 @@ viewer can list them beside the model calls:
   (`function`), `gen_ai.tool.call.id` when the model gave one, and, when activity content is captured,
   `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. The content is also written as
   `gen_ai.tool.arguments` and `gen_ai.tool.output`, the names `ballerina/ai` uses.
-- Automatic retries stay inside the tool call's span: each attempt is an `activity <type>` span under it,
-  numbered by `workflow.activity.attempt`.
+- The recorded arguments are what the tool received: a function tool's own arguments, and a reviewer's
+  edited input when a review reran the call with it.
+- A step is the parent of the work it did: each attempt of a tool or model call is an `activity <type>`
+  span under the step's span, numbered by `workflow.activity.attempt`, so automatic retries stay inside it.
 - A review carries `workflow.review.trigger` = `on_failure` when a failed tool call raised it, and the
-  reviewer's decision as `workflow.task.action`. It names the tool and the tool call it belongs to.
+  reviewer's decision as `workflow.task.action`. It names the tool and the tool call it belongs to, and a
+  review a failure raised is a child of that tool call's span.
+- A review that times out or fails is an error span with `error.type` `REVIEW_TIMEOUT` or `REVIEW_FAILED`
+  and no `workflow.task.action`, since no reviewer decided.
 - A wait ends on something outside the agent (a person, an event, a timer), so it is not a tool execution
   and carries no `gen_ai.tool.*` attribute.
 - A model call carries no operation name: the model provider records its own `chat` span inside the activity.

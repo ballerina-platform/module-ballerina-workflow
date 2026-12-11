@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - A review of a tool call is `request_human_approval`. A review raised by a failed tool call now has a span
     too; before, only an approval gate did.
   - The waits carry `wait_for_human_task`, `wait_for_event` and `wait_for_timer`.
+  - An activity attempt's span is now a child of the tool call or model call that ran it. Before, it was a
+    sibling of that step's span. A review raised by a failed tool call is a child of the tool call too.
 
 - Calls observed inside an activity, such as a durable agent's model call through `ballerina/ai` or an HTTP
   client call, now open under that activity's span, in the run's trace. Before, each started a trace of its

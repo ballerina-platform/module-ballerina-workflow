@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.workflow.observability;
 
+import io.ballerina.lib.workflow.TaskKeys;
 import io.ballerina.runtime.api.utils.StringUtils;
 import io.opentelemetry.api.trace.Span;
 import io.temporal.workflow.Workflow;
@@ -54,6 +55,9 @@ public final class AgentStepTelemetry {
     static final String GEN_AI_TOOL_OUTPUT = "gen_ai.tool.output";
     static final String REVIEW_TRIGGER = "workflow.review.trigger";
     static final String REVIEW_TRIGGER_ON_FAILURE = "on_failure";
+    static final String REVIEW_TIMED_OUT = "REVIEW_TIMEOUT";
+    static final String REVIEW_FAILED = "REVIEW_FAILED";
+    static final String REVIEW_NOT_DECIDED = "REVIEW_NOT_DECIDED";
     // The id the model gave the tool call being dispatched; telemetry only, it reaches no workflow command.
     private static final WorkflowLocal<String> TOOL_CALL_ID = WorkflowLocal.withCachedInitial(() -> "");
 
@@ -83,13 +87,50 @@ public final class AgentStepTelemetry {
         }
     }
 
-    // A review a failed tool call raised was decided: a span only, since the step's metric counts gated calls.
-    public static void recordFailureReview(Span span, String toolName, String taskName, String action,
-                                           Throwable failure) {
+    // Makes `span` the parent of what the step schedules next; returns the context to hand back to `leave`.
+    public static Map<String, String> enter(Span span) {
+        Map<String, String> outer = TraceContextPropagator.current();
+        try {
+            Map<String, String> own = WorkerSpans.under(span, outer);
+            if (own != null) {
+                TraceContextPropagator.setCurrent(own);
+            }
+        } catch (Exception e) {
+            LOGGER.debug("Failed to nest under an agent step span", e);
+        }
+        return outer;
+    }
+
+    // Puts back the context `enter` replaced; a step with no span replaced none.
+    public static void leave(Span span, Map<String, String> outer) {
+        if (span != null) {
+            TraceContextPropagator.setCurrent(outer);
+        }
+    }
+
+    // The error type of a review that ended with no person's decision, or null when a person decided.
+    static String undecidedReviewOf(Map<String, Object> decision) {
+        if (decision == null) {
+            return REVIEW_NOT_DECIDED;
+        }
+        if (Boolean.TRUE.equals(decision.get(TaskKeys.TIMED_OUT))) {
+            return REVIEW_TIMED_OUT;
+        }
+        return Boolean.TRUE.equals(decision.get(TaskKeys.FAILED)) ? REVIEW_FAILED : null;
+    }
+
+    // A review a failed tool call raised has ended: a span only, since the step's metric counts gated calls.
+    // A timeout or a failed review is an error span with no action, since no reviewer decided.
+    public static void recordFailureReview(Span span, String toolName, String taskName,
+                                           Map<String, Object> decision) {
         try {
             if (span == null || Workflow.isReplaying()) {
                 return;
             }
+            String undecided = undecidedReviewOf(decision);
+            String action = undecided != null ? null
+                    : String.valueOf(decision.getOrDefault(TaskKeys.ACTION, TaskKeys.ACTION_REJECT));
+            Throwable failure = undecided == null ? null : new AgentStepFailure(undecided);
             Map<String, String> tags = WorkerSpans.runTags(Workflow.getInfo());
             tags.put("workflow.agent.step", AgentStep.EVENT_TOOL_REVIEWED);
             tags.put("workflow.agent.tool", toolName);

@@ -395,6 +395,13 @@ function testDurableAgentStepMetrics() returns error? {
                 "the tool's result is recorded");
         test:assertEquals(tool.tags["gen_ai.tool.arguments"], tool.tags["gen_ai.tool.call.arguments"]);
         test:assertEquals(tool.tags["gen_ai.tool.output"], tool.tags["gen_ai.tool.call.result"]);
+        // The work a step did sits under the step: the tool's attempt under the tool call, a model
+        // attempt under a model call.
+        mock:Span toolAttempt = check findSpan("activity obsAgentLookup", agentId);
+        test:assertEquals(toolAttempt.parentId, tool.spanId, "the tool's attempt nests under the tool call");
+        mock:Span modelAttempt = check findSpan("activity llmChat", agentId);
+        test:assertTrue(story.some(span => span.operationName == "agent.model_call llmChat"
+                && span.spanId == modelAttempt.parentId), "a model attempt nests under its model call");
         mock:Span timedOut = check spanNamed(story, "agent.event_wait obsGreenLight");
         test:assertEquals(timedOut.tags["error"], "true", "a wait that timed out is an error span");
         test:assertEquals(timedOut.tags["error.type"], "TIMEOUT");
@@ -550,6 +557,7 @@ function testReviewRaisedByAFailedAgentToolIsAHumanApprovalSpan() returns error?
     test:assertEquals(reviewSpan.tags["workflow.task.action"], "proceed");
     // The tool call covers the failed attempt, the review and the attempt that recovered.
     mock:Span tool = check spanNamed(story, "execute_tool obsFailingLookup");
+    test:assertEquals(reviewSpan.parentId, tool.spanId, "the review nests under the tool call that raised it");
     test:assertEquals(tool.tags["gen_ai.operation.name"], "execute_tool");
     test:assertEquals(tool.tags["gen_ai.tool.call.id"], "obs-review-1");
     test:assertFalse(tool.tags.hasKey("error"), "the call recovered after the review");

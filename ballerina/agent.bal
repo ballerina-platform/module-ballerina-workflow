@@ -207,8 +207,10 @@ isolated function runAgentLoop(handle ctxHandle, string agentName, ai:SystemProm
                     check completeAgentTurn(ctxHandle, answered);
                     return;
                 }
+                setAgentToolCallId(call.id);
                 string output = check dispatchAgentTool(ctxHandle, agentName, call, toolKinds[call.name],
                         autoContinue, toolGated[call.name] ?: false);
+                setAgentToolCallId(());
                 AgentFunctionMessage functionMessage = {name: call.name, content: output};
                 string? callId = call.id;
                 if callId is string {
@@ -650,6 +652,12 @@ isolated function callAgentActivity(string name, map<anydata> args, typedesc<any
         returns targetType|error = @java:Method {
     'class: "io.ballerina.lib.workflow.context.AgentContextNative",
     name: "callActivity"
+} external;
+
+// Names the model's tool call for the spans of the step it causes; telemetry only.
+isolated function setAgentToolCallId(string? callId) = @java:Method {
+    'class: "io.ballerina.lib.workflow.context.AgentContextNative",
+    name: "setToolCallId"
 } external;
 
 // Executes a registered activity tool by its advertised tool name, merging any

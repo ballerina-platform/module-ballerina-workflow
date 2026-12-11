@@ -121,7 +121,7 @@ points that record the metrics, so no span is emitted twice:
 | `workflow <type>` | the run's first execution → its close on the same worker; after a restart the close is recorded as `workflow.closed <type>` on its own | `workflow.duration.seconds`; error tags on failure |
 | `activity <type>` | around each attempt, on the activity thread | `workflow.activity.type`, `workflow.activity.attempt`; error tags on failure |
 | `workflow.data_received <name>` | when a data event reaches the run | `workflow.data.name` |
-| `agent.model_call <activity>`, `agent.tool_call <tool>`, `agent.event_wait <event>`, `agent.sleep`, `agent.task_wait <task>`, `agent.tool_review <tool>` | around each agent step, on the workflow thread; a step that began on another worker gets a span at completion carrying its duration | `workflow.agent.step`, `workflow.agent.tool`, `workflow.data.name`, `workflow.task.name`, `workflow.task.action`, `workflow.step.duration.seconds`; a timed-out wait is an error span with `error.type = TIMEOUT` |
+| `agent.model_call <activity>`, `execute_tool <tool>`, `agent.event_wait <event>`, `agent.sleep`, `agent.task_wait <task>`, `agent.tool_review <tool>` | around each agent step, on the workflow thread; a step that began on another worker gets a span at completion carrying its duration | `workflow.agent.step`, `workflow.agent.tool`, `workflow.data.name`, `workflow.task.name`, `workflow.task.action`, `workflow.step.duration.seconds`; a timed-out wait is an error span with `error.type = TIMEOUT` |
 
 Execution spans are opened through the module's own tracer, named `workflow`, with the identity
 tags and `type = worker`; the client spans use that tracer too, with `type = client`. Which

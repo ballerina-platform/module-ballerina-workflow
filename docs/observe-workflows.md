@@ -131,9 +131,42 @@ docker run -d --name jaeger \
 In the UI, pick the service your integration publishes under and search by the tag
 `workflow.instance.id`: one trace comes back, and it holds both sides of the run — the client
 spans (`start_workflow`, `send_data`, `complete_human_task`, …, tagged `type="client"`) and
-the execution spans (`workflow <type>`, `activity <type>`, `agent.tool_call <tool>`, …, tagged
+the execution spans (`workflow <type>`, `activity <type>`, `execute_tool <tool>`, …, tagged
 `type="worker"`), days of it if that is how long the run took. Follow a client span's link to
 reach the request that made the call; search by `user.id` for every decision one person made.
+
+A durable agent's step spans follow the OpenTelemetry GenAI conventions where one applies, so a GenAI trace
+viewer can list them beside the model calls:
+
+| Agent step | Span name | `gen_ai.operation.name` | Named by |
+|---|---|---|---|
+| Tool call (function tool or activity) | `execute_tool <tool>` | `execute_tool` | `gen_ai.tool.name` |
+| Review of a tool call (approval gate, or raised by a failure) | `agent.tool_review <tool>` | `request_human_approval` | `gen_ai.tool.name` |
+| Human task wait | `agent.task_wait <task>` | `wait_for_human_task` | `workflow.task.name` |
+| Event wait | `agent.event_wait <event>` | `wait_for_event` | `workflow.data.name` |
+| Sleep | `agent.sleep` | `wait_for_timer` | |
+| Model call | `agent.model_call <activity>` | none | `workflow.activity.type` |
+
+- A tool call follows the specification's execute-tool span: `gen_ai.tool.name`, `gen_ai.tool.type`
+  (`function`), `gen_ai.tool.call.id` when the model gave one, and, when activity content is captured,
+  `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+- The recorded arguments are what the tool received: a function tool's own arguments, and a reviewer's
+  edited input when a review reran the call with it.
+- A step is the parent of the work it did: each attempt of a tool or model call is an `activity <type>`
+  span under the step's span, numbered by `workflow.activity.attempt`, so automatic retries stay inside it.
+- A review carries `workflow.review.trigger` = `on_failure` when a failed tool call raised it, and the
+  reviewer's decision as `workflow.task.action`. It names the tool and the tool call it belongs to, and a
+  review a failure raised is a child of that tool call's span.
+- A review that times out or fails is an error span with `error.type` `REVIEW_TIMEOUT` or `REVIEW_FAILED`
+  and no `workflow.task.action`, since no reviewer decided. This holds for an approval gate and for a
+  review a failure raised; for a gate, the `agent_tool_reviewed` metric counts it as a failure too.
+- A wait ends on something outside the agent (a person, an event, a timer), so it is not a tool execution
+  and carries no `gen_ai.tool.*` attribute.
+- A model call carries no operation name: the model provider records its own `chat` span inside the activity.
+
+`execute_tool` is from the OpenTelemetry specification, which names no operation for an approval or a wait.
+`request_human_approval` is the `ballerina/ai` name for a pause on a person's decision, and the three
+`wait_for_*` names are this module's own.
 
 The trace's top spans name a parent that is never recorded — the anchor the instance ID
 derives — so a UI shows them as roots. A refused decision, or a refused administrator's act

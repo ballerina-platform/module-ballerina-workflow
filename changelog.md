@@ -13,7 +13,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   work it caused. The run itself, its waits, and turns sent outside any span stay in the instance's own trace.
   ([#190](https://github.com/ballerina-platform/module-ballerina-workflow/pull/190))
 
+### Changed
+
+- Updated the `ballerina/ai` dependency to 1.18.0.
+
 ### Fixed
+
+- A durable agent's steps now show in GenAI trace viewers. Before, their spans carried only `workflow.*`
+  attributes.
+  - A tool call follows the OpenTelemetry execute-tool span. The span is renamed from `agent.tool_call <tool>`
+    to `execute_tool <tool>` and carries `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name`,
+    `gen_ai.tool.type` and `gen_ai.tool.call.id`. When activity content is captured it also carries
+    `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+  - A review of a tool call is `request_human_approval`. A review raised by a failed tool call now has a span
+    too; before, only an approval gate did.
+  - A review that timed out or failed is recorded as a failed step with error type `REVIEW_TIMEOUT` or
+    `REVIEW_FAILED`. Before, an approval gate counted it as a reviewer's `reject`.
+  - The waits carry `wait_for_human_task`, `wait_for_event` and `wait_for_timer`.
+  - A side turn's model call (a chat answered while the agent is parked) now has an `agent.model_call` span and
+    counts in the `agent_model_called` metric.
+  - An activity attempt's span is now a child of the tool call or model call that ran it. Before, it was a
+    sibling of that step's span. A review raised by a failed tool call is a child of the tool call too.
 
 - Calls observed inside an activity, such as a durable agent's model call through `ballerina/ai` or an HTTP
   client call, now open under that activity's span, in the run's trace. Before, each started a trace of its

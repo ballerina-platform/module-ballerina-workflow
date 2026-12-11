@@ -88,6 +88,7 @@ public final class AgentContextNative {
     private static final String AGENT_TOOL_SITE_PREFIX = "tool:";
     private static final String EXECUTE_AGENT_TOOL_ACTIVITY = "executeAgentTool";
     private static final String TOOL_NAME_ARG = "toolName";
+    private static final String TOOL_ARGUMENTS_ARG = "arguments";
     private static final String AGENT_TASK_SITE_PREFIX = "task:";
     /** The agent graph's model node: every built-in model call belongs to it, not to a tool. */
     private static final String AGENT_MODEL_SITE = "model";
@@ -482,8 +483,11 @@ public final class AgentContextNative {
             } finally {
                 info.endPark();
             }
+            // A gate that timed out or failed comes back as a reject no reviewer made: a failed step, no action.
+            String undecided = AgentStepTelemetry.undecidedReviewOf(decision);
             AgentStepTelemetry.record(AgentStep.toolReviewed(workflowType, name, reviewTaskName,
-                    String.valueOf(decision.get("action")), Workflow.currentTimeMillis() - startedAt, null), span);
+                    undecided != null ? null : String.valueOf(decision.get("action")),
+                    Workflow.currentTimeMillis() - startedAt, undecided), span);
             return StringUtils.fromString(TypesUtil.toJsonString(decision));
         } catch (io.temporal.worker.NonDeterministicException e) {
             // Cancellation and other engine failures must propagate; swallowing them here would
@@ -1362,6 +1366,11 @@ public final class AgentContextNative {
         callConfig.put(WorkflowContextNative.STEP_ID_KEY, AGENT_MODEL_SITE);
 
         String answer = null;
+        // A side turn's model call is a step like the loop's own: a span its attempt hangs from, and a metric.
+        Span span = AgentStepTelemetry.begin("agent.model_call llmChat");
+        long startedAt = Workflow.currentTimeMillis();
+        Map<String, String> outerContext = AgentStepTelemetry.enter(span);
+        String errorType = null;
         try {
             ActivityOptions options = ActivityOptions.newBuilder()
                     .setStartToCloseTimeout(Duration.ofMinutes(5))
@@ -1376,11 +1385,18 @@ public final class AgentContextNative {
                 answer = content;
             }
         } catch (NonDeterministicException e) {
+            AgentStepTelemetry.abandon(span, e);
+            span = null;
             throw e;
         } catch (Exception e) {
             // The side answer must never fail the user's update: fall through to the
             // deterministic status line below.
+            errorType = WorkflowMetrics.errorTypeOf(e);
+        } finally {
+            AgentStepTelemetry.leave(span, outerContext);
         }
+        AgentStepTelemetry.record(AgentStep.modelCall(info.workflowType, "llmChat",
+                Workflow.currentTimeMillis() - startedAt, errorType), span);
         if (answer == null) {
             // The model was unavailable or tried to act anyway — answer with the status the
             // framework knows for certain.
@@ -1757,6 +1773,11 @@ public final class AgentContextNative {
         return executeActivity(activityName, namedArgs, td, retryPolicy, AGENT_TOOL_SITE_PREFIX + toolName, toolName);
     }
 
+    // Tells the step telemetry which tool call the loop is dispatching; nil clears it.
+    public static void setToolCallId(Object callId) {
+        AgentStepTelemetry.setToolCallId(callId instanceof BString id ? id.getValue() : null);
+    }
+
     private static Map<String, Object> argsToJavaMap(BMap<BString, Object> args) {
         Map<String, Object> namedArgs = new HashMap<>();
         for (BString key : args.getKeys()) {
@@ -1776,11 +1797,13 @@ public final class AgentContextNative {
         boolean modelCall = MODEL_ACTIVITIES.contains(activityName);
         String tool = toolName != null ? toolName : activityName;
         Span span = AgentStepTelemetry.begin(
-                modelCall ? "agent.model_call " + activityName : "agent.tool_call " + tool);
+                modelCall ? "agent.model_call " + activityName : "execute_tool " + tool);
         long startedAt = Workflow.currentTimeMillis();
         ActivityOutcome outcome;
+        // What the step schedules (its attempts, a review it raises) hangs from the step's span.
+        Map<String, String> outerContext = AgentStepTelemetry.enter(span);
         try {
-            outcome = runActivity(activityName, namedArgs, td, retryPolicy, site);
+            outcome = runActivity(activityName, namedArgs, td, retryPolicy, site, tool);
         } catch (NonDeterministicException e) {
             AgentStepTelemetry.abandon(span, e);
             throw e;
@@ -1789,31 +1812,48 @@ public final class AgentContextNative {
             long failedAfter = Workflow.currentTimeMillis() - startedAt;
             String errorType = WorkflowMetrics.errorTypeOf(e);
             AgentStepTelemetry.record(modelCall ? AgentStep.modelCall(type, activityName, failedAfter, errorType)
-                    : AgentStep.toolCall(type, activityName, tool, failedAfter, errorType), span);
+                    : AgentStep.toolCall(type, activityName, tool, failedAfter, errorType), span,
+                    modelCall ? null : AgentStepTelemetry.toolContentTags(
+                            toolArgumentsOf(activityName, namedArgs), null, true));
             throw e;
+        } finally {
+            AgentStepTelemetry.leave(span, outerContext);
         }
         long elapsed = Workflow.currentTimeMillis() - startedAt;
         String workflowType = Workflow.getInfo().getWorkflowType();
         AgentStepTelemetry.record(modelCall
                 ? AgentStep.modelCall(workflowType, activityName, elapsed, outcome.errorType())
-                : AgentStep.toolCall(workflowType, activityName, tool, elapsed, outcome.errorType()), span);
+                : AgentStep.toolCall(workflowType, activityName, tool, elapsed, outcome.errorType()), span,
+                modelCall ? null : AgentStepTelemetry.toolContentTags(
+                        toolArgumentsOf(activityName, outcome.arguments()), outcome.value(),
+                        outcome.errorType() != null));
         return outcome.value();
     }
 
-    // The value (or Ballerina error) an agent activity call produced, and the failure's type if any.
-    private record ActivityOutcome(Object value, String errorType) {
-        static ActivityOutcome of(Object value) {
-            return new ActivityOutcome(value, null);
+    // What the tool itself received: a function tool's own arguments, not the wrapper activity's envelope.
+    static Object toolArgumentsOf(String activityName, Map<String, Object> namedArgs) {
+        if (EXECUTE_AGENT_TOOL_ACTIVITY.equals(activityName) && namedArgs != null
+                && namedArgs.containsKey(TOOL_ARGUMENTS_ARG)) {
+            return namedArgs.get(TOOL_ARGUMENTS_ARG);
+        }
+        return namedArgs;
+    }
+
+    // What an agent activity call produced: its value (or Ballerina error), the failure's type if any, and the
+    // arguments its last attempt ran with, which a reviewer may have edited.
+    private record ActivityOutcome(Object value, String errorType, Map<String, Object> arguments) {
+        static ActivityOutcome of(Object value, Map<String, Object> arguments) {
+            return new ActivityOutcome(value, null, arguments);
         }
 
-        static ActivityOutcome failed(BError error, Throwable failure) {
-            return new ActivityOutcome(error, WorkflowMetrics.errorTypeOf(failure));
+        static ActivityOutcome failed(BError error, Throwable failure, Map<String, Object> arguments) {
+            return new ActivityOutcome(error, WorkflowMetrics.errorTypeOf(failure), arguments);
         }
     }
 
     @SuppressWarnings("unchecked")
     private static ActivityOutcome runActivity(String activityName, Map<String, Object> namedArgs, BTypedesc td,
-                                               Object retryPolicy, String site) {
+                                               Object retryPolicy, String site, String toolName) {
         String workflowType = Workflow.getInfo().getWorkflowType();
         String fullActivityName = ActivityNaming.activityTypeFor(workflowType, activityName);
         // Both retry-policy records are mappings, so a HumanReview is told from an AutoRetry
@@ -1860,7 +1900,8 @@ public final class AgentContextNative {
             try {
                 Object result = stub.execute(fullActivityName, Object.class, new Object[]{currentArgs, callConfig});
                 Object ballerinaResult = TypesUtil.convertJavaToBallerinaType(result);
-                return ActivityOutcome.of(TypesUtil.cloneWithType(ballerinaResult, td.getDescribingType()));
+                return ActivityOutcome.of(TypesUtil.cloneWithType(ballerinaResult, td.getDescribingType()),
+                        currentArgs);
             } catch (ActivityFailure e) {
                 Throwable cause = e.getCause();
                 Throwable failure = cause != null ? cause : e;
@@ -1868,14 +1909,23 @@ public final class AgentContextNative {
                         ? appFailure.getOriginalMessage()
                         : (cause != null ? cause.getMessage() : e.getMessage());
                 if (!manualRetry) {
-                    return ActivityOutcome.failed(ErrorCreator.createError(StringUtils.fromString(errorMsg)), failure);
+                    return ActivityOutcome.failed(ErrorCreator.createError(StringUtils.fromString(errorMsg)), failure,
+                            currentArgs);
                 }
                 // Manual retry: a human reviews the failure and decides. The declaration is
                 // honoured here as it is on a workflow's own callActivity — its roles used to
                 // be dropped on this path, so an agent tool's review was answerable by anyone.
-                Map<String, Object> decision = WorkflowContextNative.startReviewActivity(
-                        TaskKeys.TRIGGER_ON_FAILURE, ActivityNaming.reviewTaskNameFor(workflowType, activityName),
-                        fullActivityName, currentArgs, errorMsg, reviewPolicy, stepId);
+                String reviewTaskName = ActivityNaming.reviewTaskNameFor(workflowType, activityName);
+                Span reviewSpan = AgentStepTelemetry.begin("agent.tool_review " + toolName);
+                Map<String, Object> decision = null;
+                Map<String, String> stepContext = AgentStepTelemetry.enter(reviewSpan);
+                try {
+                    decision = WorkflowContextNative.startReviewActivity(TaskKeys.TRIGGER_ON_FAILURE,
+                            reviewTaskName, fullActivityName, currentArgs, errorMsg, reviewPolicy, stepId);
+                } finally {
+                    AgentStepTelemetry.leave(reviewSpan, stepContext);
+                    AgentStepTelemetry.recordFailureReview(reviewSpan, toolName, reviewTaskName, decision);
+                }
                 String action = decision.containsKey("action") ? String.valueOf(decision.get("action")) : "reject";
                 if ("proceed".equals(action)) {
                     continue;
@@ -1887,14 +1937,15 @@ public final class AgentContextNative {
                 Object feedback = decision.get(TaskKeys.FEEDBACK);
                 String msg = feedback instanceof String fb && !fb.isBlank()
                         ? errorMsg + " (reviewer: " + fb + ")" : errorMsg;
-                return ActivityOutcome.failed(ErrorCreator.createError(StringUtils.fromString(msg)), failure);
+                return ActivityOutcome.failed(ErrorCreator.createError(StringUtils.fromString(msg)), failure,
+                        currentArgs);
             } catch (NonDeterministicException e) {
                 throw e;
             } catch (TemporalFailure e) {
                 throw e;
             } catch (Exception e) {
                 return ActivityOutcome.failed(ErrorCreator.createError(
-                        StringUtils.fromString("Agent activity failed: " + e.getMessage())), e);
+                        StringUtils.fromString("Agent activity failed: " + e.getMessage())), e, currentArgs);
             }
         }
     }

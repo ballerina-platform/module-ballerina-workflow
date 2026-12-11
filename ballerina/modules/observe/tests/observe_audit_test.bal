@@ -64,7 +64,7 @@ isolated function writtenEntriesSnapshot() returns DecisionAudit[] {
 }
 function testWriteOrRetryWritesOnceOnSuccess() {
     resetControlledWrite(0);
-    writeOrRetry(controlledWrite, retryEntry, ());
+    writeOrRetry(controlledWrite, DECISION_AUDIT_ENTRY, retryEntry, ());
     test:assertEquals(writtenEntriesSnapshot(), [retryEntry]);
 }
 
@@ -73,7 +73,7 @@ function testWriteOrRetryWritesOnceOnSuccess() {
 }
 function testWriteOrRetryWritesAgainAfterAPanic() {
     resetControlledWrite(1);
-    writeOrRetry(controlledWrite, retryEntry, ());
+    writeOrRetry(controlledWrite, DECISION_AUDIT_ENTRY, retryEntry, ());
     test:assertEquals(writtenEntriesSnapshot(), [retryEntry, retryEntry]);
 }
 
@@ -82,6 +82,6 @@ function testWriteOrRetryWritesAgainAfterAPanic() {
 }
 function testWriteOrRetryContainsASecondPanic() {
     resetControlledWrite(2);
-    writeOrRetry(controlledWrite, retryEntry, error("denied"));
+    writeOrRetry(controlledWrite, DECISION_SAMPLE, retryEntry, error("denied"));
     test:assertEquals(writtenEntriesSnapshot(), [retryEntry, retryEntry]);
 }

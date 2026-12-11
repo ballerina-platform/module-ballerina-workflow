@@ -296,6 +296,18 @@ public final class WorkerSpans {
         return idsOf(context.getTraceId(), context.getSpanId(), context.getTraceFlags().asHex());
     }
 
+    // What `carried` becomes for the work a span covers: the same root and link, with the span as the parent.
+    static Map<String, String> under(Span span, Map<String, String> carried) {
+        Map<String, String> ids = contextOf(span);
+        if (ids == null) {
+            return null;
+        }
+        Map<String, String> own = carried == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carried);
+        own.remove(TRACE_FLAGS);
+        own.putAll(ids);
+        return own;
+    }
+
     public static void tag(Span span, Map<String, String> tags) {
         if (span == null || tags == null) {
             return;

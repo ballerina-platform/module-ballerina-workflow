@@ -249,3 +249,64 @@ function conversationFromWorkflow(workflow:Context ctx) returns string[]|error {
     string lastReply = check conversationalStockAgent.waitForDataResult(agentId, lastTurn);
     return [firstReply, lastReply];
 }
+
+// ── Retry policies on an agent's activity ─────────────────────────────────────
+
+isolated int flakyStockAttempts = 0;
+
+# Fails twice, then answers: the automatic retries of a RetryBeforeReview policy recover it.
+#
+# + item - Item to look up
+# + return - Availability text, or an error on the first two attempts
+@workflow:Activity
+isolated function agentFlakyStock(string item) returns string|error {
+    lock {
+        flakyStockAttempts += 1;
+        if flakyStockAttempts <= 2 {
+            return error("Inventory service unavailable");
+        }
+    }
+    return item + " is in stock";
+}
+
+isolated function flakyStockAttemptCount() returns int {
+    lock {
+        return flakyStockAttempts;
+    }
+}
+
+isolated client class FlakyStockMockModelProvider {
+    *ai:ModelProvider;
+
+    isolated remote function chat(ai:ChatMessage[]|ai:ChatUserMessage messages,
+            ai:ChatCompletionFunctions[] tools = [], string? stop = ())
+            returns ai:ChatAssistantMessage|ai:Error {
+        if messages is ai:ChatMessage[] {
+            foreach ai:ChatMessage message in messages {
+                if message is ai:ChatFunctionMessage && message.name == "agentFlakyStock" {
+                    string? content = message.content;
+                    return {role: ai:ASSISTANT, content: "Stock check result: " + (content ?: "")};
+                }
+            }
+        }
+        return {
+            role: ai:ASSISTANT,
+            toolCalls: [{name: "agentFlakyStock", arguments: {"item": "tablet"}, id: "call-flaky-1"}]
+        };
+    }
+
+    isolated remote function generate(ai:Prompt prompt, typedesc<anydata> td = <>)
+            returns td|ai:Error = @java:Method {
+        'class: "io.ballerina.lib.workflow.test.TestNatives",
+        name: "mockGenerate"
+    } external;
+}
+
+final FlakyStockMockModelProvider flakyStockMockModel = new;
+
+# Retries before review: the review is raised only when the automatic retries are spent.
+final workflow:DurableAgent retryBeforeReviewAgent = check new ({
+    systemPrompt: {role: "", instructions: "You are an inventory assistant. Use agentFlakyStock for availability."},
+    model: flakyStockMockModel,
+    activities: [{activity: agentFlakyStock, retryPolicy: {maxRetries: 3, retryDelay: 0.1, userRoles: "Operator"}}]
+});

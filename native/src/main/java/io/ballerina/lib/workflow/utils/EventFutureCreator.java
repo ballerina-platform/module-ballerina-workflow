@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.workflow.utils;
 
+import io.ballerina.lib.workflow.context.EventWaitGroup;
 import io.ballerina.lib.workflow.context.SignalAwaitWrapper;
 import io.ballerina.lib.workflow.context.TemporalFutureValue;
 import io.ballerina.runtime.api.creators.ValueCreator;
@@ -50,6 +51,9 @@ import java.util.Map;
 public final class EventFutureCreator {
 
     private static final Logger LOGGER = Workflow.getLogger(EventFutureCreator.class);
+    // Marks runs whose waits each take the next delivery of an event (ballerina-library#10112)
+    static final String REPEATABLE_EVENT_WAITS_CHANGE_ID = "repeatable-event-waits";
+    private static final int REPEATABLE_EVENT_WAITS = 1;
 
     private EventFutureCreator() {
         // Utility class
@@ -75,6 +79,10 @@ public final class EventFutureCreator {
         BMap<BString, Object> eventsRecord = ValueCreator.createRecordValue(eventsRecordType);
 
         List<TemporalFutureValue> allFutures = new ArrayList<>(fields.size());
+        // Runs recorded before the change keep one-shot futures, so their histories replay as recorded.
+        boolean repeatable = Workflow.getVersion(REPEATABLE_EVENT_WAITS_CHANGE_ID, Workflow.DEFAULT_VERSION,
+                REPEATABLE_EVENT_WAITS) != Workflow.DEFAULT_VERSION;
+        EventWaitGroup waits = repeatable ? new EventWaitGroup(signalWrapper) : null;
 
         for (Map.Entry<String, Field> entry : fields.entrySet()) {
             String fieldName = entry.getKey();
@@ -85,8 +93,9 @@ public final class EventFutureCreator {
             Type constraintType = extractConstraintType(fieldType);
 
             // Create a TemporalFutureValue for this signal
-            TemporalFutureValue futureValue = createTemporalFutureValue(fieldName, signalWrapper, constraintType,
-                                                                        scheduler);
+            TemporalFutureValue futureValue = waits != null
+                    ? new TemporalFutureValue(fieldName, constraintType, scheduler, waits)
+                    : createTemporalFutureValue(fieldName, signalWrapper, constraintType, scheduler);
 
             allFutures.add(futureValue);
 

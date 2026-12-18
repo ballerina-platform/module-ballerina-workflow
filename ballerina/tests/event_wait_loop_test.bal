@@ -1,0 +1,482 @@
+// Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+//
+// Choreo Labs licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import ballerina/io;
+import ballerina/lang.runtime;
+import ballerina/test;
+
+// Each wait on an event takes the next delivery of that event, so a loop waits afresh on every pass
+// (ballerina-library#10112).
+
+isolated int loopDraftCalls = 0;
+isolated int loopPublishCalls = 0;
+isolated int loopTimeoutMarks = 0;
+
+@Activity
+isolated function loopPrepareDraft(int pass) returns string|error {
+    lock {
+        loopDraftCalls += 1;
+    }
+    return string `draft ${pass}`;
+}
+
+@Activity
+isolated function loopPublishDraft(string draft) returns string|error {
+    lock {
+        loopPublishCalls += 1;
+    }
+    return "published " + draft;
+}
+
+@Activity
+isolated function loopStageItem(string item) returns string|error {
+    return "staged " + item;
+}
+
+@Activity
+isolated function loopMarkTimeout(int pass) returns int|error {
+    lock {
+        loopTimeoutMarks += 1;
+    }
+    return pass;
+}
+
+// The reported shape: activities and waits in a while loop that goes round again on redo.
+@Workflow
+function loopReworkWorkflow(Context ctx, string caseId,
+        record {| future<string> review; future<boolean> redo; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    string[] reviews = [];
+    int pass = 0;
+    while true {
+        pass += 1;
+        string draft = check ctx->callActivity(loopPrepareDraft, {pass});
+        string review = check wait events.review;
+        reviews.push(review);
+        string _ = check ctx->callActivity(loopPublishDraft, {draft});
+        boolean redo = check wait events.redo;
+        if !redo {
+            break;
+        }
+    }
+    return reviews;
+}
+
+// A fixed number of passes, so the one-shot behaviour before the fix still ends: the fixture's shape.
+@Workflow
+function loopFixedPassesWorkflow(Context ctx, int passes,
+        record {| future<string> review; |} events) returns string[]|error {
+    string[] reviews = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopPrepareDraft, {pass});
+        string review = check wait events.review;
+        reviews.push(review);
+    }
+    return reviews;
+}
+
+@Workflow
+function loopForeachApprovalWorkflow(Context ctx, string[] items,
+        record {| future<string> approval; |} events) returns string[]|error {
+    string[] decisions = [];
+    foreach string item in items {
+        string _ = check ctx->callActivity(loopStageItem, {item});
+        string approval = check wait events.approval;
+        decisions.push(item + ":" + approval);
+    }
+    return decisions;
+}
+
+// Two waits on the same event, one after the other, take two deliveries.
+@Workflow
+function loopSameEventTwiceWorkflow(Context ctx, string caseId,
+        record {| future<string> note; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    string first = check wait events.note;
+    string second = check wait events.note;
+    return [first, second];
+}
+
+@Workflow
+function loopAlternateWaitWorkflow(Context ctx, int passes,
+        record {| future<string> left; future<string> right; |} events) returns string[]|error {
+    string[] picks = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        string pick = check wait events.left | events.right;
+        picks.push(pick);
+    }
+    return picks;
+}
+
+// Review rounds: rework goes round the loop again, approve ends it.
+@Workflow
+function loopReviewRoundsWorkflow(Context ctx, string caseId,
+        record {| future<string> approve; future<string> rework; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    string[] trail = [];
+    int round = 0;
+    while true {
+        round += 1;
+        string draft = check ctx->callActivity(loopPrepareDraft, {pass: round});
+        string outcome = check wait events.approve | events.rework;
+        trail.push(draft + " -> " + outcome);
+        if outcome.startsWith("approve") {
+            break;
+        }
+    }
+    return trail;
+}
+
+@Workflow
+function loopMultipleWaitWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; |} events) returns string[]|error {
+    string[] pairs = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
+        pairs.push(check both.a + "+" + check both.b);
+    }
+    return pairs;
+}
+
+@Workflow
+function loopAwaitWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; |} events) returns string[]|error {
+    string[] pairs = [];
+    foreach int _ in 1 ... passes {
+        [string, string] [a, b] = check ctx->await([events.a, events.b]);
+        pairs.push(a + "+" + b);
+    }
+    return pairs;
+}
+
+// A bounded wait that times out takes nothing: the delivery that did arrive is there for the next pass.
+@Workflow
+function loopAwaitTimeoutWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; future<string> go; |} events) returns string[]|error {
+    string[] outcomes = [];
+    foreach int pass in 1 ... passes {
+        [string, string]|error got = ctx->await([events.a, events.b], timeout = {seconds: 2});
+        if got is error {
+            outcomes.push("timeout");
+            int _ = check ctx->callActivity(loopMarkTimeout, {pass});
+            string _ = check wait events.go;
+            continue;
+        }
+        outcomes.push(got[0] + "+" + got[1]);
+    }
+    return outcomes;
+}
+
+// An alternate wait holds for its own events, whatever else of the run has arrived.
+@Workflow
+function loopMixedWaitWorkflow(Context ctx, string caseId,
+        record {| future<string> a; future<string> b; future<string> c; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    string first = check wait events.a | events.b;
+    string third = check wait events.c;
+    string second = check wait events.a | events.b;
+    return [first, third, second];
+}
+
+// A while loop inside a foreach: each batch reads items until its end marker.
+@Workflow
+function loopNestedWorkflow(Context ctx, int batches,
+        record {| future<string> item; |} events) returns string[]|error {
+    string[] staged = [];
+    foreach int batch in 1 ... batches {
+        while true {
+            string item = check wait events.item;
+            if item == "end" {
+                break;
+            }
+            string _ = check ctx->callActivity(loopStageItem, {item});
+            staged.push(string `${batch}:${item}`);
+        }
+    }
+    return staged;
+}
+
+// One multiple wait whose events arrive at different times.
+@Workflow
+function loopStaggeredMultipleWaitWorkflow(Context ctx, string caseId,
+        record {| future<string> a; future<string> b; |} events) returns string|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
+    return check both.a + "+" + check both.b;
+}
+
+const LEGACY_ONE_SHOT_HISTORY = "tests/resources/legacy-one-shot-event-wait.history.json";
+
+@test:BeforeSuite
+function setupEventWaitLoopTests() returns error? {
+    map<function> activities = {
+        "loopPrepareDraft": loopPrepareDraft,
+        "loopPublishDraft": loopPublishDraft,
+        "loopStageItem": loopStageItem,
+        "loopMarkTimeout": loopMarkTimeout
+    };
+    _ = check registerWorkflowForTest(loopReworkWorkflow, "loopReworkWorkflow", activities);
+    _ = check registerWorkflowForTest(loopFixedPassesWorkflow, "loopFixedPassesWorkflow", activities);
+    _ = check registerWorkflowForTest(loopForeachApprovalWorkflow, "loopForeachApprovalWorkflow", activities);
+    _ = check registerWorkflowForTest(loopSameEventTwiceWorkflow, "loopSameEventTwiceWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAlternateWaitWorkflow, "loopAlternateWaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopReviewRoundsWorkflow, "loopReviewRoundsWorkflow", activities);
+    _ = check registerWorkflowForTest(loopMultipleWaitWorkflow, "loopMultipleWaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAwaitWorkflow, "loopAwaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAwaitTimeoutWorkflow, "loopAwaitTimeoutWorkflow", activities);
+    _ = check registerWorkflowForTest(loopMixedWaitWorkflow, "loopMixedWaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopNestedWorkflow, "loopNestedWorkflow", activities);
+    _ = check registerWorkflowForTest(loopStaggeredMultipleWaitWorkflow, "loopStaggeredMultipleWaitWorkflow",
+            activities);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testWhileLoopWaitsForFreshEventsOnEachPass() returns error? {
+    int draftsBefore = draftCount();
+    int publishedBefore = publishCount();
+    string id = check run(loopReworkWorkflow, "CASE-LOOP-1");
+    check sendData(loopReworkWorkflow, id, "review", "needs work");
+    check sendData(loopReworkWorkflow, id, "redo", true);
+
+    // Pass 2 has prepared its draft and must now hold on the review wait.
+    check waitForCount(draftCount, draftsBefore + 2);
+    runtime:sleep(1);
+    test:assertEquals(draftCount() - draftsBefore, 2, "Pass 2 waits for a new review before going round again");
+    test:assertEquals(publishCount() - publishedBefore, 1, "Pass 2 does not publish before its review arrives");
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The run is parked on the review wait");
+    // A worker restarting now replays the history so far and must park at the same wait.
+    check replayHistoryJson(check exportHistoryJson(id));
+
+    check sendData(loopReworkWorkflow, id, "review", "looks good");
+    check sendData(loopReworkWorkflow, id, "redo", false);
+    string[] reviews = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(reviews, ["needs work", "looks good"]);
+    test:assertEquals(draftCount() - draftsBefore, 2);
+    test:assertEquals(publishCount() - publishedBefore, 2);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testDeliveriesSentAheadAreTakenInOrder() returns error? {
+    string id = check run(loopFixedPassesWorkflow, 3);
+    check sendData(loopFixedPassesWorkflow, id, "review", "r1");
+    check sendData(loopFixedPassesWorkflow, id, "review", "r2");
+    check sendData(loopFixedPassesWorkflow, id, "review", "r3");
+    string[] reviews = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(reviews, ["r1", "r2", "r3"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testForeachLoopWaitsOncePerItem() returns error? {
+    string id = check run(loopForeachApprovalWorkflow, ["laptop", "monitor", "dock"]);
+    check sendData(loopForeachApprovalWorkflow, id, "approval", "yes");
+    check sendData(loopForeachApprovalWorkflow, id, "approval", "no");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The third item waits for its own approval");
+    check sendData(loopForeachApprovalWorkflow, id, "approval", "yes");
+    string[] decisions = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(decisions, ["laptop:yes", "monitor:no", "dock:yes"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testTwoWaitsOnOneEventTakeTwoDeliveries() returns error? {
+    string id = check run(loopSameEventTwiceWorkflow, "CASE-LOOP-2");
+    check sendData(loopSameEventTwiceWorkflow, id, "note", "first");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The second wait does not reuse the first delivery");
+    check sendData(loopSameEventTwiceWorkflow, id, "note", "second");
+    string[] notes = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(notes, ["first", "second"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateWaitInALoopTakesOneDeliveryPerPass() returns error? {
+    string id = check run(loopAlternateWaitWorkflow, 4);
+    check sendData(loopAlternateWaitWorkflow, id, "right", "R1");
+    check sendData(loopAlternateWaitWorkflow, id, "left", "L1");
+    // Whatever is queued when a pass starts, it takes the earliest delivery; the other side keeps its own.
+    check sendData(loopAlternateWaitWorkflow, id, "left", "L2");
+    check sendData(loopAlternateWaitWorkflow, id, "right", "R2");
+    string[] picks = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(picks, ["R1", "L1", "L2", "R2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateWaitLosingSideKeepsItsDelivery() returns error? {
+    string id = check run(loopAlternateWaitWorkflow, 2);
+    check sendData(loopAlternateWaitWorkflow, id, "left", "L1");
+    check sendData(loopAlternateWaitWorkflow, id, "right", "R1");
+    string[] picks = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(picks, ["L1", "R1"], "The losing side is still there for the next pass");
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testReviewRoundsRepeatTheActivityUntilApproved() returns error? {
+    int draftsBefore = draftCount();
+    string id = check run(loopReviewRoundsWorkflow, "CASE-LOOP-3");
+    check sendData(loopReviewRoundsWorkflow, id, "rework", "rework: totals");
+    check sendData(loopReviewRoundsWorkflow, id, "rework", "rework: dates");
+    check waitForCount(draftCount, draftsBefore + 3);
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "Round 3 waits for a decision");
+    check sendData(loopReviewRoundsWorkflow, id, "approve", "approve: ok");
+    string[] trail = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(trail, ["draft 1 -> rework: totals", "draft 2 -> rework: dates", "draft 3 -> approve: ok"]);
+    test:assertEquals(draftCount() - draftsBefore, 3, "The activity runs once per round");
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testMultipleWaitInALoopPairsDeliveriesInOrder() returns error? {
+    string id = check run(loopMultipleWaitWorkflow, 2);
+    check sendData(loopMultipleWaitWorkflow, id, "a", "a1");
+    check sendData(loopMultipleWaitWorkflow, id, "a", "a2");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The multiple wait holds until b arrives");
+    check sendData(loopMultipleWaitWorkflow, id, "b", "b1");
+    check sendData(loopMultipleWaitWorkflow, id, "b", "b2");
+    string[] pairs = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(pairs, ["a1+b1", "a2+b2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAwaitInALoopPairsDeliveriesInOrder() returns error? {
+    string id = check run(loopAwaitWorkflow, 2);
+    check sendData(loopAwaitWorkflow, id, "b", "b1");
+    check sendData(loopAwaitWorkflow, id, "a", "a1");
+    check sendData(loopAwaitWorkflow, id, "a", "a2");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "Pass 2 waits for a second b");
+    check sendData(loopAwaitWorkflow, id, "b", "b2");
+    string[] pairs = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(pairs, ["a1+b1", "a2+b2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testTimedOutAwaitLeavesItsDeliveryForTheNextPass() returns error? {
+    int marksBefore = timeoutMarkCount();
+    string id = check run(loopAwaitTimeoutWorkflow, 2);
+    check sendData(loopAwaitTimeoutWorkflow, id, "a", "a1");
+    check waitForCount(timeoutMarkCount, marksBefore + 1);
+    check sendData(loopAwaitTimeoutWorkflow, id, "b", "b1");
+    check sendData(loopAwaitTimeoutWorkflow, id, "go", "go");
+    string[] outcomes = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(outcomes, ["timeout", "a1+b1"], "The timed-out pass took nothing");
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateWaitHoldsWhileAnotherEventHasArrived() returns error? {
+    string id = check run(loopMixedWaitWorkflow, "CASE-LOOP-4");
+    check sendData(loopMixedWaitWorkflow, id, "c", "c1");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "c does not satisfy a wait on a or b");
+    check replayHistoryJson(check exportHistoryJson(id));
+    check sendData(loopMixedWaitWorkflow, id, "b", "b1");
+    check sendData(loopMixedWaitWorkflow, id, "a", "a1");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["b1", "c1", "a1"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testNestedLoopsShareOneEventQueue() returns error? {
+    string id = check run(loopNestedWorkflow, 2);
+    foreach string item in ["x1", "x2", "end", "y1", "end"] {
+        check sendData(loopNestedWorkflow, id, "item", item);
+    }
+    string[] staged = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(staged, ["1:x1", "1:x2", "2:y1"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testMultipleWaitHoldsUntilEveryEventArrives() returns error? {
+    string id = check run(loopStaggeredMultipleWaitWorkflow, "CASE-LOOP-5");
+    check sendData(loopStaggeredMultipleWaitWorkflow, id, "a", "a1");
+    runtime:sleep(3);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The multiple wait holds until b arrives");
+    check replayHistoryJson(check exportHistoryJson(id));
+    check sendData(loopStaggeredMultipleWaitWorkflow, id, "b", "b1");
+    string got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, "a1+b1");
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAHistoryRecordedBeforeRepeatableWaitsReplays() returns error? {
+    // Captured on 1.0.5, where pass 2 and 3 reused pass 1's review. The version gate keeps that on replay.
+    check replayHistoryFile(LEGACY_ONE_SHOT_HISTORY);
+    string history = check io:fileReadString(LEGACY_ONE_SHOT_HISTORY);
+    test:assertFalse(history.includes(REPEATABLE_WAITS_MARKER), "The legacy run predates the version marker");
+}
+
+// "repeatable-event-waits" as the version marker's JSON-encoded change id appears in an exported history.
+final string REPEATABLE_WAITS_MARKER = "\"repeatable-event-waits\"".toBytes().toBase64();
+
+// The run took the versioned path, no workflow task failed (a deadlock or non-determinism shows as one), and the
+// whole history replays.
+function verifyLoopHistory(string id) returns error? {
+    string history = check exportHistoryJson(id);
+    test:assertTrue(history.includes(REPEATABLE_WAITS_MARKER), "The run records the repeatable waits version");
+    test:assertFalse(history.includes("EVENT_TYPE_WORKFLOW_TASK_FAILED"), "No workflow task failed: " + id);
+    check replayHistoryJson(history);
+}
+
+isolated function waitForCount(isolated function () returns int counter, int target) returns error? {
+    foreach int attempt in 1 ... 100 {
+        if counter() >= target {
+            return;
+        }
+        runtime:sleep(0.1);
+    }
+    return error(string `Timed out waiting for the count to reach ${target}, at ${counter()}`);
+}
+
+isolated function draftCount() returns int {
+    lock {
+        return loopDraftCalls;
+    }
+}
+
+isolated function publishCount() returns int {
+    lock {
+        return loopPublishCalls;
+    }
+}
+
+isolated function timeoutMarkCount() returns int {
+    lock {
+        return loopTimeoutMarks;
+    }
+}

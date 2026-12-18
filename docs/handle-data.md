@@ -181,9 +181,45 @@ function conditionalProcess(
 
 There is currently no workflow-module-level dead-letter queue for unused data channels.
 
+## Wait in a Loop
+
+Each `wait` takes the **next** delivery of its data, so a workflow can wait on the same data again, for example when a loop goes back to an earlier step:
+
+```ballerina
+@workflow:Workflow
+function reviewRounds(
+    workflow:Context ctx,
+    Input input,
+    record {| future<Review> review; future<boolean> redo; |} events
+) returns Output|error {
+    while true {
+        string draft = check ctx->callActivity(prepareDraft, {"id": input.id});
+        // Each pass waits for a new review
+        Review review = check wait events.review;
+        _ = check ctx->callActivity(publishDraft, {"draft": draft, "review": review});
+        boolean redo = check wait events.redo;
+        if !redo {
+            break;
+        }
+    }
+    return {status: "DONE"};
+}
+```
+
+The rules, for `while` and `foreach` loops and for waits written one after another:
+
+- Deliveries of one data name queue in the order they arrive. Each `wait` takes the oldest one, or pauses until one arrives.
+- Data sent before the workflow reaches the wait is kept until a wait takes it.
+- `wait events.a | events.b` takes the delivery that arrived first; the other data name keeps its delivery for a later wait.
+- `wait {a: events.a, b: events.b}` takes one delivery of each.
+- `ctx->await` takes deliveries only when the wait is satisfied. A wait that times out takes nothing.
+- To use a value again, keep it in a variable; a second `wait` does not return it again.
+
+Runs started on version 1.1.0 or later follow these rules. Runs started on an earlier version keep their earlier behaviour, where a second `wait` on the same data returned the first value, so they replay unchanged.
+
 ## Alternative Wait — First Wins
 
-When a workflow step can be satisfied by **any one** of several senders, use a single shared data channel. Multiple senders all target the same channel name — the first `sendData` call unblocks the wait, and any subsequent calls are silently ignored.
+When a workflow step can be satisfied by **any one** of several senders, use a single shared data channel. Multiple senders all target the same channel name — the first `sendData` call unblocks the wait, and later calls are never read unless the workflow waits on the channel again (see [Wait in a Loop](#wait-in-a-loop)).
 
 A common use case is **any-approver**: multiple approvers are notified simultaneously, and whichever responds first unblocks the workflow.
 
@@ -218,7 +254,7 @@ Both the Manager and the Director send to the same data channel — only the fir
 // Manager responds
 check workflow:sendData(purchaseApproval, workflowId, "approval", decision);
 
-// Or director responds — first call wins, second is ignored
+// Or director responds — first call wins, the workflow does not wait for a second
 check workflow:sendData(purchaseApproval, workflowId, "approval", decision);
 ```
 

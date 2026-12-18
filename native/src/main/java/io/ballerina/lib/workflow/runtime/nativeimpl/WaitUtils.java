@@ -18,6 +18,7 @@
 
 package io.ballerina.lib.workflow.runtime.nativeimpl;
 
+import io.ballerina.lib.workflow.context.TemporalFutureValue;
 import io.ballerina.lib.workflow.utils.TypesUtil;
 import io.ballerina.runtime.api.creators.ErrorCreator;
 import io.ballerina.runtime.api.creators.TypeCreator;
@@ -125,6 +126,12 @@ public final class WaitUtils {
         // Final aliases required for use inside lambda expressions.
         final FutureValue[] lambdaFutures = uniqueFutures;
         final int lambdaRequired = required;
+        // A repeatable event whose last delivery an earlier wait took waits for its next one.
+        for (FutureValue future : uniqueFutures) {
+            if (future instanceof TemporalFutureValue event) {
+                event.rearmIfTaken();
+            }
+        }
 
         boolean replaying = Workflow.isReplaying();
         if (!replaying) {
@@ -147,16 +154,23 @@ public final class WaitUtils {
                 return ErrorCreator.createError(StringUtils.fromString(e.getMessage()));
             }
             conditionMet = Workflow.await(java.time.Duration.ofMillis(timeoutMillis),
-                                          () -> countDone(lambdaFutures) >= lambdaRequired);
+                                          () -> countReady(lambdaFutures) >= lambdaRequired);
         } else {
-            Workflow.await(() -> countDone(lambdaFutures) >= lambdaRequired);
+            Workflow.await(() -> countReady(lambdaFutures) >= lambdaRequired);
             conditionMet = true;
         }
 
         if (!conditionMet) {
             return ErrorCreator.createError(StringUtils.fromString(
-                    "Timeout waiting for futures: only " + countDone(uniqueFutures) + " of " + required +
+                    "Timeout waiting for futures: only " + countReady(uniqueFutures) + " of " + required +
                             " completed within the specified duration"));
+        }
+
+        // The wait is satisfied: take the deliveries it returns. A timed-out wait took none.
+        for (FutureValue future : uniqueFutures) {
+            if (future instanceof TemporalFutureValue event) {
+                event.takeDelivery();
+            }
         }
 
         if (!replaying) {
@@ -410,6 +424,17 @@ public final class WaitUtils {
             }
         }
         return false;
+    }
+
+    // Done futures, plus repeatable events with a delivery queued that the wait can take.
+    private static int countReady(FutureValue[] futures) {
+        int count = 0;
+        for (FutureValue fv : futures) {
+            if (fv.completableFuture.isDone() || fv instanceof TemporalFutureValue event && event.hasDelivery()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static int countDone(FutureValue[] futures) {

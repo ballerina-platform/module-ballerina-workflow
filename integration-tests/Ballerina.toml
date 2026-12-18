@@ -1,12 +1,12 @@
 [package]
 org = "ballerina"
 name = "workflow_tests"
-version = "1.0.5"
+version = "1.1.0"
 
 [[dependency]]
 org = "ballerina"
 name = "workflow"
-version = "1.0.5"
+version = "1.1.0"
 
 [build-options]
 observabilityIncluded = true

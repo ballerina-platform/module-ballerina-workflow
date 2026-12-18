@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-11
+
 ### Added
 
 - A chat turn sent with `DurableAgent.sendData` from inside a span now records in that request's trace: the

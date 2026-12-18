@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import ballerina/io;
 import ballerina/lang.runtime;
 import ballerina/test;
 
@@ -57,6 +58,7 @@ isolated function loopMarkTimeout(int pass) returns int|error {
 @Workflow
 function loopReworkWorkflow(Context ctx, string caseId,
         record {| future<string> review; future<boolean> redo; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
     string[] reviews = [];
     int pass = 0;
     while true {
@@ -102,6 +104,7 @@ function loopForeachApprovalWorkflow(Context ctx, string[] items,
 @Workflow
 function loopSameEventTwiceWorkflow(Context ctx, string caseId,
         record {| future<string> note; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
     string first = check wait events.note;
     string second = check wait events.note;
     return [first, second];
@@ -112,6 +115,7 @@ function loopAlternateWaitWorkflow(Context ctx, int passes,
         record {| future<string> left; future<string> right; |} events) returns string[]|error {
     string[] picks = [];
     foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
         string pick = check wait events.left | events.right;
         picks.push(pick);
     }
@@ -122,6 +126,7 @@ function loopAlternateWaitWorkflow(Context ctx, int passes,
 @Workflow
 function loopReviewRoundsWorkflow(Context ctx, string caseId,
         record {| future<string> approve; future<string> rework; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
     string[] trail = [];
     int round = 0;
     while true {
@@ -141,6 +146,7 @@ function loopMultipleWaitWorkflow(Context ctx, int passes,
         record {| future<string> a; future<string> b; |} events) returns string[]|error {
     string[] pairs = [];
     foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
         record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
         pairs.push(check both.a + "+" + check both.b);
     }
@@ -151,7 +157,7 @@ function loopMultipleWaitWorkflow(Context ctx, int passes,
 function loopAwaitWorkflow(Context ctx, int passes,
         record {| future<string> a; future<string> b; |} events) returns string[]|error {
     string[] pairs = [];
-    foreach int pass in 1 ... passes {
+    foreach int _ in 1 ... passes {
         [string, string] [a, b] = check ctx->await([events.a, events.b]);
         pairs.push(a + "+" + b);
     }
@@ -180,6 +186,7 @@ function loopAwaitTimeoutWorkflow(Context ctx, int passes,
 @Workflow
 function loopMixedWaitWorkflow(Context ctx, string caseId,
         record {| future<string> a; future<string> b; future<string> c; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
     string first = check wait events.a | events.b;
     string third = check wait events.c;
     string second = check wait events.a | events.b;
@@ -204,6 +211,15 @@ function loopNestedWorkflow(Context ctx, int batches,
     return staged;
 }
 
+// One multiple wait whose events arrive at different times.
+@Workflow
+function loopStaggeredMultipleWaitWorkflow(Context ctx, string caseId,
+        record {| future<string> a; future<string> b; |} events) returns string|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
+    return check both.a + "+" + check both.b;
+}
+
 const LEGACY_ONE_SHOT_HISTORY = "tests/resources/legacy-one-shot-event-wait.history.json";
 
 @test:BeforeSuite
@@ -225,6 +241,8 @@ function setupEventWaitLoopTests() returns error? {
     _ = check registerWorkflowForTest(loopAwaitTimeoutWorkflow, "loopAwaitTimeoutWorkflow", activities);
     _ = check registerWorkflowForTest(loopMixedWaitWorkflow, "loopMixedWaitWorkflow", activities);
     _ = check registerWorkflowForTest(loopNestedWorkflow, "loopNestedWorkflow", activities);
+    _ = check registerWorkflowForTest(loopStaggeredMultipleWaitWorkflow, "loopStaggeredMultipleWaitWorkflow",
+            activities);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -242,6 +260,8 @@ function testWhileLoopWaitsForFreshEventsOnEachPass() returns error? {
     test:assertEquals(publishCount() - publishedBefore, 1, "Pass 2 does not publish before its review arrives");
     InstanceStatus status = check getStatus(id);
     test:assertEquals(status, RUNNING, "The run is parked on the review wait");
+    // A worker restarting now replays the history so far and must park at the same wait.
+    check replayHistoryJson(check exportHistoryJson(id));
 
     check sendData(loopReworkWorkflow, id, "review", "looks good");
     check sendData(loopReworkWorkflow, id, "redo", false);
@@ -249,7 +269,7 @@ function testWhileLoopWaitsForFreshEventsOnEachPass() returns error? {
     test:assertEquals(reviews, ["needs work", "looks good"]);
     test:assertEquals(draftCount() - draftsBefore, 2);
     test:assertEquals(publishCount() - publishedBefore, 2);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -260,7 +280,7 @@ function testDeliveriesSentAheadAreTakenInOrder() returns error? {
     check sendData(loopFixedPassesWorkflow, id, "review", "r3");
     string[] reviews = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(reviews, ["r1", "r2", "r3"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -274,7 +294,7 @@ function testForeachLoopWaitsOncePerItem() returns error? {
     check sendData(loopForeachApprovalWorkflow, id, "approval", "yes");
     string[] decisions = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(decisions, ["laptop:yes", "monitor:no", "dock:yes"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -287,7 +307,7 @@ function testTwoWaitsOnOneEventTakeTwoDeliveries() returns error? {
     check sendData(loopSameEventTwiceWorkflow, id, "note", "second");
     string[] notes = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(notes, ["first", "second"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -300,7 +320,7 @@ function testAlternateWaitInALoopTakesOneDeliveryPerPass() returns error? {
     check sendData(loopAlternateWaitWorkflow, id, "right", "R2");
     string[] picks = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(picks, ["R1", "L1", "L2", "R2"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -310,7 +330,7 @@ function testAlternateWaitLosingSideKeepsItsDelivery() returns error? {
     check sendData(loopAlternateWaitWorkflow, id, "right", "R1");
     string[] picks = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(picks, ["L1", "R1"], "The losing side is still there for the next pass");
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -327,7 +347,7 @@ function testReviewRoundsRepeatTheActivityUntilApproved() returns error? {
     string[] trail = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(trail, ["draft 1 -> rework: totals", "draft 2 -> rework: dates", "draft 3 -> approve: ok"]);
     test:assertEquals(draftCount() - draftsBefore, 3, "The activity runs once per round");
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -342,7 +362,7 @@ function testMultipleWaitInALoopPairsDeliveriesInOrder() returns error? {
     check sendData(loopMultipleWaitWorkflow, id, "b", "b2");
     string[] pairs = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(pairs, ["a1+b1", "a2+b2"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -357,7 +377,7 @@ function testAwaitInALoopPairsDeliveriesInOrder() returns error? {
     check sendData(loopAwaitWorkflow, id, "b", "b2");
     string[] pairs = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(pairs, ["a1+b1", "a2+b2"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -370,7 +390,7 @@ function testTimedOutAwaitLeavesItsDeliveryForTheNextPass() returns error? {
     check sendData(loopAwaitTimeoutWorkflow, id, "go", "go");
     string[] outcomes = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(outcomes, ["timeout", "a1+b1"], "The timed-out pass took nothing");
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -380,11 +400,12 @@ function testAlternateWaitHoldsWhileAnotherEventHasArrived() returns error? {
     runtime:sleep(1);
     InstanceStatus status = check getStatus(id);
     test:assertEquals(status, RUNNING, "c does not satisfy a wait on a or b");
+    check replayHistoryJson(check exportHistoryJson(id));
     check sendData(loopMixedWaitWorkflow, id, "b", "b1");
     check sendData(loopMixedWaitWorkflow, id, "a", "a1");
     string[] got = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(got, ["b1", "c1", "a1"]);
-    check replayHistoryJson(check exportHistoryJson(id));
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -395,13 +416,41 @@ function testNestedLoopsShareOneEventQueue() returns error? {
     }
     string[] staged = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(staged, ["1:x1", "1:x2", "2:y1"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testMultipleWaitHoldsUntilEveryEventArrives() returns error? {
+    string id = check run(loopStaggeredMultipleWaitWorkflow, "CASE-LOOP-5");
+    check sendData(loopStaggeredMultipleWaitWorkflow, id, "a", "a1");
+    runtime:sleep(3);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The multiple wait holds until b arrives");
     check replayHistoryJson(check exportHistoryJson(id));
+    check sendData(loopStaggeredMultipleWaitWorkflow, id, "b", "b1");
+    string got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, "a1+b1");
+    check verifyLoopHistory(id);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
 function testAHistoryRecordedBeforeRepeatableWaitsReplays() returns error? {
     // Captured on 1.0.5, where pass 2 and 3 reused pass 1's review. The version gate keeps that on replay.
     check replayHistoryFile(LEGACY_ONE_SHOT_HISTORY);
+    string history = check io:fileReadString(LEGACY_ONE_SHOT_HISTORY);
+    test:assertFalse(history.includes(REPEATABLE_WAITS_MARKER), "The legacy run predates the version marker");
+}
+
+// "repeatable-event-waits" as the version marker's JSON-encoded change id appears in an exported history.
+final string REPEATABLE_WAITS_MARKER = "\"repeatable-event-waits\"".toBytes().toBase64();
+
+// The run took the versioned path, no workflow task failed (a deadlock or non-determinism shows as one), and the
+// whole history replays.
+function verifyLoopHistory(string id) returns error? {
+    string history = check exportHistoryJson(id);
+    test:assertTrue(history.includes(REPEATABLE_WAITS_MARKER), "The run records the repeatable waits version");
+    test:assertFalse(history.includes("EVENT_TYPE_WORKFLOW_TASK_FAILED"), "No workflow task failed: " + id);
+    check replayHistoryJson(history);
 }
 
 isolated function waitForCount(isolated function () returns int counter, int target) returns error? {

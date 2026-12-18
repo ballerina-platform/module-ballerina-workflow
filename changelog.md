@@ -22,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   replay unchanged.
   ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
 
+### Fixed
+
+- `wait f1|f2` after another event of the run had arrived, and `wait {a: f1, b: f2}` on events that arrive at
+  different times, no longer block the workflow thread. Before, the engine reported a potential deadlock and
+  retried the workflow task after its timeout, so each such wait took at least ten seconds longer.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+
 ## [1.0.5] - 2026-12-11
 
 ### Added

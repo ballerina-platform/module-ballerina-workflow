@@ -211,7 +211,8 @@ The rules, for `while` and `foreach` loops and for waits written one after anoth
 - Deliveries of one data name queue in the order they arrive. Each `wait` takes the oldest one, or pauses until one arrives.
 - Data sent before the workflow reaches the wait is kept until a wait takes it.
 - `wait events.a | events.b` takes the delivery that arrived first; the other data name keeps its delivery for a later wait.
-- `wait {a: events.a, b: events.b}` takes one delivery of each.
+  An error value does not end it: the wait takes that delivery, skips it, and takes the next one from the other data names. It returns an error only when every one of them delivered an error.
+- `wait {a: events.a, b: events.b}` takes one delivery of each; a delivery that is an error stays in its field.
 - `ctx->await` takes deliveries only when the wait is satisfied. A wait that times out takes nothing.
 - To use a value again, keep it in a variable; a second `wait` does not return it again.
 

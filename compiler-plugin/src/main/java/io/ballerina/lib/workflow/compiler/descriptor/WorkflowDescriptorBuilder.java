@@ -288,6 +288,7 @@ public final class WorkflowDescriptorBuilder {
 
         List<ParameterSymbol> inputParams = new ArrayList<>();
         RecordTypeSymbol eventsRecord = null;
+        String eventsParamName = null;
         for (ParameterSymbol param : dataParameters(fnSymbol.typeDescriptor().params().orElse(List.of()))) {
             TypeSymbol effective = DescriptorSchemaGen.dereference(param.typeDescriptor(), 0);
             if (effective == null) {
@@ -299,12 +300,14 @@ public final class WorkflowDescriptorBuilder {
             if (effective.typeKind() == TypeDescKind.RECORD
                     && isEventsRecord((RecordTypeSymbol) effective)) {
                 eventsRecord = (RecordTypeSymbol) effective;
+                eventsParamName = param.getName().orElse(null);
                 continue;
             }
             inputParams.add(param);
         }
         entry.put(INPUT, DescriptorSchemaGen.parameterSlot(inputParams));
-        entry.put(EVENTS, buildWorkflowEvents(eventsRecord, semanticModel));
+        entry.put(EVENTS, buildWorkflowEvents(eventsRecord, semanticModel,
+                WorkflowPluginUtils.multipleWaitEvents(fnDef, eventsParamName)));
 
         WorkflowBodyCollector collector = new WorkflowBodyCollector(semanticModel);
         fnDef.functionBody().accept(collector);
@@ -332,7 +335,8 @@ public final class WorkflowDescriptorBuilder {
         return true;
     }
 
-    private static List<Object> buildWorkflowEvents(RecordTypeSymbol eventsRecord, SemanticModel semanticModel) {
+    private static List<Object> buildWorkflowEvents(RecordTypeSymbol eventsRecord, SemanticModel semanticModel,
+                                                    Set<String> widenedEvents) {
         List<Object> events = new ArrayList<>();
         if (eventsRecord == null) {
             return events;
@@ -342,8 +346,10 @@ public final class WorkflowDescriptorBuilder {
             TypeSymbol fieldType = DescriptorSchemaGen.dereference(field.getValue().typeDescriptor(), 0);
             TypeSymbol payloadType = null;
             if (fieldType instanceof io.ballerina.compiler.api.symbols.FutureTypeSymbol future) {
-                payloadType = future.typeParameter()
-                        .map(inner -> WorkflowPluginUtils.eventPayloadType(inner, semanticModel)).orElse(null);
+                payloadType = future.typeParameter().orElse(null);
+                if (payloadType != null && widenedEvents.contains(field.getKey())) {
+                    payloadType = WorkflowPluginUtils.eventPayloadType(payloadType, semanticModel);
+                }
             }
             Map<String, Object> event = new LinkedHashMap<>();
             event.put(NAME, field.getKey());

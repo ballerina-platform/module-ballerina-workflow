@@ -261,6 +261,16 @@ public class WorkflowCompilerPluginTest {
         assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_129);
     }
 
+    @Test(groups = "invalid")
+    public void testInvalidEventDeclaredError() {
+        String packagePath = "invalid_event_declared_error";
+        DiagnosticResult diagnosticResult = getValidationDiagnosticResult(packagePath);
+        Assert.assertEquals(diagnosticResult.errorCount(), 1,
+                "Expected WORKFLOW_129 only for the event declared with error, not for the multiple wait's events. "
+                        + "Diagnostics: " + getDiagnosticMessages(diagnosticResult));
+        assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_129);
+    }
+
     @Test(groups = "valid")
     public void testValidEventAnydataTypes() {
         String packagePath = "valid_event_anydata_types";

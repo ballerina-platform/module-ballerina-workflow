@@ -267,7 +267,8 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
         if (params.size() == 2) {
             TypeSymbol paramType = params.get(1).typeDescriptor();
             if (isValidEventsType(paramType)) {
-                validateEventFutureTypes(paramType, paramLocation(functionNode, 1), context, semanticModel);
+                validateEventFutureTypes(paramType, paramLocation(functionNode, 1), context, semanticModel,
+                        WorkflowPluginUtils.multipleWaitEvents(functionNode, params.get(1).getName().orElse(null)));
             } else if (!WorkflowPluginUtils.isSubtypeOfAnydata(paramType, semanticModel)) {
                 reportDiagnostic(context, paramLocation(functionNode, 1), WorkflowDiagnostic.WORKFLOW_101);
                 return;
@@ -282,7 +283,8 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
                 reportDiagnostic(context, paramLocation(functionNode, 2), WorkflowDiagnostic.WORKFLOW_102);
                 return;
             }
-            validateEventFutureTypes(eventsType, paramLocation(functionNode, 2), context, semanticModel);
+            validateEventFutureTypes(eventsType, paramLocation(functionNode, 2), context, semanticModel,
+                    WorkflowPluginUtils.multipleWaitEvents(functionNode, params.get(2).getName().orElse(null)));
         }
 
         // Validate return type
@@ -1080,7 +1082,8 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
      * all futures); each non-anydata constraint is reported as {@code WORKFLOW_129}.
      */
     private void validateEventFutureTypes(TypeSymbol typeSymbol, Location location,
-                                          SyntaxNodeAnalysisContext context, SemanticModel semanticModel) {
+                                          SyntaxNodeAnalysisContext context, SemanticModel semanticModel,
+                                          Set<String> widenedEvents) {
         TypeSymbol resolved = WorkflowPluginUtils.resolveTypeReference(typeSymbol);
         if (!(resolved instanceof RecordTypeSymbol recordType)) {
             return;
@@ -1095,7 +1098,9 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
             if (innerTypeOpt.isEmpty()) {
                 continue;
             }
-            TypeSymbol innerType = WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel);
+            TypeSymbol innerType = widenedEvents.contains(entry.getKey())
+                    ? WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel)
+                    : innerTypeOpt.get();
             if (!WorkflowPluginUtils.isSubtypeOfAnydata(innerType, semanticModel)) {
                 String innerName = innerType.signature();
                 DiagnosticInfo info = new DiagnosticInfo(
@@ -1320,8 +1325,7 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
                 if (innerTypeOpt.isEmpty()) {
                     continue;
                 }
-                TypeSymbol innerType = WorkflowPluginUtils.resolveTypeReference(
-                        WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel));
+                TypeSymbol innerType = WorkflowPluginUtils.resolveTypeReference(innerTypeOpt.get());
                 TypeSymbol expectedType = WorkflowPluginUtils.resolveTypeReference(memberTypes.get(i));
 
                 // Determine the best error location for this position
@@ -1374,8 +1378,7 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
             if (innerTypeOpt.isEmpty()) {
                 return;
             }
-            TypeSymbol innerType = WorkflowPluginUtils.resolveTypeReference(
-                    WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel));
+            TypeSymbol innerType = WorkflowPluginUtils.resolveTypeReference(innerTypeOpt.get());
             if (!innerType.subtypeOf(scalarType) || !scalarType.subtypeOf(innerType)) {
                 DiagnosticInfo info = new DiagnosticInfo(
                         WorkflowDiagnostic.WORKFLOW_121.getCode(),

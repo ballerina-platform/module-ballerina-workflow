@@ -39,19 +39,26 @@ import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.api.values.ConstantValue;
 import io.ballerina.compiler.syntax.tree.AnnotationNode;
 import io.ballerina.compiler.syntax.tree.ExpressionNode;
+import io.ballerina.compiler.syntax.tree.FieldAccessExpressionNode;
 import io.ballerina.compiler.syntax.tree.FunctionArgumentNode;
 import io.ballerina.compiler.syntax.tree.FunctionDefinitionNode;
 import io.ballerina.compiler.syntax.tree.MetadataNode;
 import io.ballerina.compiler.syntax.tree.Node;
 import io.ballerina.compiler.syntax.tree.NodeList;
+import io.ballerina.compiler.syntax.tree.NodeVisitor;
 import io.ballerina.compiler.syntax.tree.RemoteMethodCallActionNode;
 import io.ballerina.compiler.syntax.tree.SeparatedNodeList;
+import io.ballerina.compiler.syntax.tree.SimpleNameReferenceNode;
 import io.ballerina.compiler.syntax.tree.SyntaxKind;
+import io.ballerina.compiler.syntax.tree.WaitFieldNode;
+import io.ballerina.compiler.syntax.tree.WaitFieldsListNode;
 import io.ballerina.tools.diagnostics.Location;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Utility methods shared across workflow compiler plugin components.
@@ -311,8 +318,30 @@ public final class WorkflowPluginUtils {
         return typeSymbol;
     }
 
+    // The events a workflow reads in a multiple wait, `wait {a: events.a}`: the compiler widens only those.
+    public static Set<String> multipleWaitEvents(FunctionDefinitionNode functionNode, String eventsParamName) {
+        Set<String> names = new HashSet<>();
+        if (eventsParamName == null) {
+            return names;
+        }
+        functionNode.functionBody().accept(new NodeVisitor() {
+            @Override
+            public void visit(WaitFieldsListNode waitFields) {
+                for (Node field : waitFields.waitFields()) {
+                    if (field instanceof WaitFieldNode waitField
+                            && waitField.waitFutureExpr() instanceof FieldAccessExpressionNode access
+                            && access.expression() instanceof SimpleNameReferenceNode target
+                            && eventsParamName.equals(target.name().text())) {
+                        names.add(access.fieldName().toSourceCode().trim());
+                    }
+                }
+            }
+        });
+        return names;
+    }
+
     // A multiple wait widens each of its futures' type to T|error in place, events record fields included.
-    // This gives back the T the event was declared with, so the checks and the descriptor see the declared payload.
+    // This gives back the T the event was declared with; use it only for events in multipleWaitEvents.
     public static TypeSymbol eventPayloadType(TypeSymbol innerType, SemanticModel semanticModel) {
         TypeSymbol resolved = resolveTypeReference(innerType);
         if (resolved.typeKind() != TypeDescKind.UNION) {

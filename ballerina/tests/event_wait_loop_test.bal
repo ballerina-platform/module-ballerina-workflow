@@ -220,6 +220,34 @@ function loopStaggeredMultipleWaitWorkflow(Context ctx, string caseId,
     return check both.a + "+" + check both.b;
 }
 
+// Waits that keep error deliveries as values, so a test can see which delivery each wait took.
+@Workflow
+function loopMultipleWaitErrorsWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; |} events) returns string[]|error {
+    string[] pairs = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
+        pairs.push(describeDelivery(both.a) + "+" + describeDelivery(both.b));
+    }
+    return pairs;
+}
+
+@Workflow
+function loopAlternateErrorsWorkflow(Context ctx, int passes,
+        record {| future<string> left; future<string> right; |} events) returns string[]|error {
+    string[] picks = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        string|error pick = wait events.left | events.right;
+        picks.push(describeDelivery(pick));
+    }
+    return picks;
+}
+
+isolated function describeDelivery(string|error delivery) returns string =>
+    delivery is error ? "error " + delivery.message() : delivery;
+
 const LEGACY_ONE_SHOT_HISTORY = "tests/resources/legacy-one-shot-event-wait.history.json";
 
 @test:BeforeSuite
@@ -243,6 +271,8 @@ function setupEventWaitLoopTests() returns error? {
     _ = check registerWorkflowForTest(loopNestedWorkflow, "loopNestedWorkflow", activities);
     _ = check registerWorkflowForTest(loopStaggeredMultipleWaitWorkflow, "loopStaggeredMultipleWaitWorkflow",
             activities);
+    _ = check registerWorkflowForTest(loopMultipleWaitErrorsWorkflow, "loopMultipleWaitErrorsWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAlternateErrorsWorkflow, "loopAlternateErrorsWorkflow", activities);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -343,6 +373,32 @@ function testAlternateWaitSkipsAnErrorDelivery() returns error? {
     check sendData(loopAlternateWaitWorkflow, id, "left", "L2");
     string[] picks = check waitForResult(id, timeout = {seconds: 30});
     test:assertEquals(picks, ["R1", "L2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateWaitReturnsAnErrorWhenEverySideFails() returns error? {
+    string id = check run(loopAlternateErrorsWorkflow, 2);
+    check sendData(loopAlternateErrorsWorkflow, id, "left", {"__error__": true, "message": "left rejected"});
+    check sendData(loopAlternateErrorsWorkflow, id, "right", {"__error__": true, "message": "right rejected"});
+    // Both errors are taken by the first pass, so the second pass gets the value sent after them
+    check sendData(loopAlternateErrorsWorkflow, id, "left", "L2");
+    string[] picks = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(picks.length(), 2);
+    test:assertTrue(picks[0].startsWith("error "), "Every side failed, so the wait returns an error: " + picks[0]);
+    test:assertEquals(picks[1], "L2");
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testMultipleWaitInALoopKeepsAnErrorDelivery() returns error? {
+    string id = check run(loopMultipleWaitErrorsWorkflow, 2);
+    check sendData(loopMultipleWaitErrorsWorkflow, id, "a", {"__error__": true, "message": "a rejected"});
+    check sendData(loopMultipleWaitErrorsWorkflow, id, "b", "B1");
+    check sendData(loopMultipleWaitErrorsWorkflow, id, "a", "A2");
+    check sendData(loopMultipleWaitErrorsWorkflow, id, "b", "B2");
+    string[] pairs = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(pairs, ["error a rejected+B1", "A2+B2"]);
     check verifyLoopHistory(id);
 }
 

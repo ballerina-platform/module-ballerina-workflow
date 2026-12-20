@@ -34,6 +34,7 @@ import io.ballerina.compiler.api.symbols.SymbolKind;
 import io.ballerina.compiler.api.symbols.TypeDescKind;
 import io.ballerina.compiler.api.symbols.TypeReferenceTypeSymbol;
 import io.ballerina.compiler.api.symbols.TypeSymbol;
+import io.ballerina.compiler.api.symbols.UnionTypeSymbol;
 import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.api.values.ConstantValue;
 import io.ballerina.compiler.syntax.tree.AnnotationNode;
@@ -308,6 +309,26 @@ public final class WorkflowPluginUtils {
             return ((TypeReferenceTypeSymbol) typeSymbol).typeDescriptor();
         }
         return typeSymbol;
+    }
+
+    // A multiple wait widens each of its futures' type to T|error in place, events record fields included.
+    // This gives back the T the event was declared with, so the checks and the descriptor see the declared payload.
+    public static TypeSymbol eventPayloadType(TypeSymbol innerType, SemanticModel semanticModel) {
+        TypeSymbol resolved = resolveTypeReference(innerType);
+        if (resolved.typeKind() != TypeDescKind.UNION) {
+            return innerType;
+        }
+        List<TypeSymbol> members = ((UnionTypeSymbol) resolved).memberTypeDescriptors();
+        List<TypeSymbol> payload = members.stream()
+                .filter(member -> resolveTypeReference(member).typeKind() != TypeDescKind.ERROR)
+                .toList();
+        if (payload.isEmpty() || payload.size() == members.size()) {
+            return innerType;
+        }
+        if (payload.size() == 1) {
+            return payload.get(0);
+        }
+        return semanticModel.types().builder().UNION_TYPE.withMemberTypes(payload.toArray(new TypeSymbol[0])).build();
     }
 
     /**

@@ -449,13 +449,13 @@ public class WorkflowCompilerPluginTest {
         assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_125);
     }
 
-    @Test(groups = "invalid")
-    public void testInvalidWaitMultiple() {
-        String packagePath = "invalid_wait_multiple";
+    @Test(groups = "valid")
+    public void testValidWaitMultiple() {
+        String packagePath = "valid_wait_multiple";
         DiagnosticResult diagnosticResult = getValidationDiagnosticResult(packagePath);
-        Assert.assertTrue(diagnosticResult.errorCount() > 0,
-                "Expected validation error for wait { ... } in @Workflow function");
-        assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_115);
+        Assert.assertEquals(diagnosticResult.errorCount(), 0,
+                "Expected no errors for wait { ... } on events, alone and in a loop. Errors: "
+                        + getDiagnosticMessages(diagnosticResult));
     }
 
     @Test(groups = "valid")

@@ -81,10 +81,6 @@ public enum WorkflowDiagnostic {
                     + "Only dependently-typed functions with inferred default '<>' are allowed "
                     + "(e.g., typedesc<anydata> t = <>)",
             DiagnosticSeverity.ERROR),
-    WORKFLOW_115("WORKFLOW_115",
-            "Multiple wait 'wait { ... }' is not supported for workflow event futures. "
-                    + "Use 'wait f1', 'wait f1|f2', or 'ctx->await(futures, minCount)' instead",
-            DiagnosticSeverity.ERROR),
     WORKFLOW_116("WORKFLOW_116",
             "Futures passed to 'ctx->await' must come from the workflow function's events record "
                     + "parameter. External futures bypass the workflow event system",

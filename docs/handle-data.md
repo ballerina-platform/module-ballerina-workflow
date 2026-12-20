@@ -403,7 +403,7 @@ The timeout participates in Temporal's durable timer infrastructure — if the w
 
 ### Relationship to the `wait` Keyword
 
-`ctx->await` complements — rather than replaces — the `wait` keyword. For single-future waits (e.g. `check wait events.approval`), the plain `wait` syntax remains idiomatic. `ctx->await` is the right choice when you need to coordinate multiple futures, set a quorum count, or apply a deadline.
+`ctx->await` complements — rather than replaces — the `wait` keyword. For single-future waits (e.g. `check wait events.approval`), the plain `wait` syntax remains idiomatic. To wait for every one of a few events, `wait {ops: events.ops, compliance: events.compliance}` returns a record with one field per event. Its fields are `T|error`, and the compiler then treats those events as `future<T|error>` for the rest of the workflow: a later `wait` on one of them needs `check`, and `ctx->await` cannot take them. `ctx->await` is the right choice when you need to coordinate multiple futures, set a quorum count, or apply a deadline.
 
 ## What's Next
 

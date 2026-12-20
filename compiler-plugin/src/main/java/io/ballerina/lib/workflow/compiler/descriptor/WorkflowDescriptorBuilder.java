@@ -304,7 +304,7 @@ public final class WorkflowDescriptorBuilder {
             inputParams.add(param);
         }
         entry.put(INPUT, DescriptorSchemaGen.parameterSlot(inputParams));
-        entry.put(EVENTS, buildWorkflowEvents(eventsRecord));
+        entry.put(EVENTS, buildWorkflowEvents(eventsRecord, semanticModel));
 
         WorkflowBodyCollector collector = new WorkflowBodyCollector(semanticModel);
         fnDef.functionBody().accept(collector);
@@ -332,7 +332,7 @@ public final class WorkflowDescriptorBuilder {
         return true;
     }
 
-    private static List<Object> buildWorkflowEvents(RecordTypeSymbol eventsRecord) {
+    private static List<Object> buildWorkflowEvents(RecordTypeSymbol eventsRecord, SemanticModel semanticModel) {
         List<Object> events = new ArrayList<>();
         if (eventsRecord == null) {
             return events;
@@ -342,7 +342,8 @@ public final class WorkflowDescriptorBuilder {
             TypeSymbol fieldType = DescriptorSchemaGen.dereference(field.getValue().typeDescriptor(), 0);
             TypeSymbol payloadType = null;
             if (fieldType instanceof io.ballerina.compiler.api.symbols.FutureTypeSymbol future) {
-                payloadType = future.typeParameter().orElse(null);
+                payloadType = future.typeParameter()
+                        .map(inner -> WorkflowPluginUtils.eventPayloadType(inner, semanticModel)).orElse(null);
             }
             Map<String, Object> event = new LinkedHashMap<>();
             event.put(NAME, field.getKey());

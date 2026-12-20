@@ -1,6 +1,6 @@
-// Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+// Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 //
-// WSO2 LLC. licenses this file to you under the Apache License,
+// Choreo Labs licenses this file to you under the Apache License,
 // Version 2.0 (the "License"); you may not use this file except
 // in compliance with the License.
 // You may obtain a copy of the License at
@@ -28,9 +28,14 @@ type ApprovalDecision record {|
     boolean approved;
 |};
 
-// This workflow uses wait { ... } which is not supported
+@workflow:Activity
+function prepareDraft(string id) returns string|error {
+    return "draft " + id;
+}
+
+// A multiple wait on the events record.
 @workflow:Workflow
-function invalidWaitMultiple(
+function waitMultiple(
     workflow:Context ctx,
     Input input,
     record {|
@@ -38,10 +43,48 @@ function invalidWaitMultiple(
         future<ApprovalDecision> compliance;
     |} events
 ) returns Result|error {
-    // wait { ... } is not supported — should trigger WORKFLOW_115
-    record {ApprovalDecision ops; ApprovalDecision compliance;} decisions = wait {ops: events.ops, compliance: events.compliance};
-    if decisions.ops.approved && decisions.compliance.approved {
+    record {|ApprovalDecision|error ops; ApprovalDecision|error compliance;|} decisions =
+        wait {ops: events.ops, compliance: events.compliance};
+    ApprovalDecision ops = check decisions.ops;
+    ApprovalDecision compliance = check decisions.compliance;
+    if ops.approved && compliance.approved {
         return {status: "APPROVED"};
     }
     return {status: "REJECTED"};
+}
+
+// A multiple wait in a loop, with error fields, next to an alternate wait and ctx->await.
+@workflow:Workflow
+function waitMultipleInALoop(
+    workflow:Context ctx,
+    Input input,
+    record {|
+        future<ApprovalDecision> ops;
+        future<ApprovalDecision> compliance;
+        future<string> note;
+        future<string> override;
+    |} events
+) returns Result|error {
+    while true {
+        string _ = check ctx->callActivity(prepareDraft, {id: input.id});
+        record {|ApprovalDecision|error ops; ApprovalDecision|error compliance;|} decisions =
+            wait {ops: events.ops, compliance: events.compliance};
+        ApprovalDecision ops = check decisions.ops;
+        ApprovalDecision compliance = check decisions.compliance;
+        if ops.approved && compliance.approved {
+            break;
+        }
+        string _ = check wait events.note | events.override;
+        [string, string] _ = check ctx->await([events.note, events.override]);
+        // The compiler widens a multiple wait's futures to T|error, so a later single wait on one needs check
+        ApprovalDecision _ = check wait events.ops;
+    }
+    return {status: "APPROVED"};
+}
+
+// sendData is checked against the declared type of an event a multiple wait uses.
+function approveBoth(string workflowId) returns error? {
+    check workflow:sendData(waitMultipleInALoop, workflowId, "ops", {approved: true});
+    ApprovalDecision decision = {approved: true};
+    check workflow:sendData(waitMultipleInALoop, workflowId, "compliance", decision);
 }

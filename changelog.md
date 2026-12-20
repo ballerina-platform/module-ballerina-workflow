@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   leaves the other for a later wait, `wait {a: f1, b: f2}` takes one of each, and `ctx->await` takes deliveries
   only when the wait is satisfied.
   ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+- A workflow can use a multiple wait, `wait {a: events.a, b: events.b}`, on its events. The compiler no longer
+  reports `WORKFLOW_115` for it.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
 
 ### Changed
 

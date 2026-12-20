@@ -334,6 +334,19 @@ function testAlternateWaitLosingSideKeepsItsDelivery() returns error? {
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateWaitSkipsAnErrorDelivery() returns error? {
+    string id = check run(loopAlternateWaitWorkflow, 2);
+    // A serialized error converts to an error value, which an alternate wait skips for the other side
+    check sendData(loopAlternateWaitWorkflow, id, "left", {"__error__": true, "message": "rejected"});
+    runtime:sleep(1);
+    check sendData(loopAlternateWaitWorkflow, id, "right", "R1");
+    check sendData(loopAlternateWaitWorkflow, id, "left", "L2");
+    string[] picks = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(picks, ["R1", "L2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
 function testReviewRoundsRepeatTheActivityUntilApproved() returns error? {
     int draftsBefore = draftCount();
     string id = check run(loopReviewRoundsWorkflow, "CASE-LOOP-3");

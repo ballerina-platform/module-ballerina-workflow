@@ -56,24 +56,32 @@ public final class EventWaitGroup {
     }
 
     // An alternate wait: the earliest delivery among its events; the other events keep theirs.
+    // The runtime skips an error value and waits on the rest, so take the next one until a value or none is left.
     void takeFirst() {
-        List<TemporalFutureValue> group = drainArmed();
-        if (group.isEmpty() || group.stream().anyMatch(TemporalFutureValue::isDone)) {
+        List<TemporalFutureValue> open = drainArmed();
+        if (open.isEmpty() || open.stream().anyMatch(TemporalFutureValue::isDone)) {
             return;
         }
-        awaitUntil(group, () -> group.stream().anyMatch(this::hasDelivery));
+        TemporalFutureValue winner;
+        do {
+            winner = takeEarliest(open);
+            open.remove(winner);
+        } while (winner.tookErrorValue() && !open.isEmpty());
+    }
+
+    private TemporalFutureValue takeEarliest(List<TemporalFutureValue> open) {
+        awaitUntil(open, () -> open.stream().anyMatch(this::hasDelivery));
         TemporalFutureValue winner = null;
         long earliest = Long.MAX_VALUE;
-        for (TemporalFutureValue each : group) {
+        for (TemporalFutureValue each : open) {
             SignalAwaitWrapper.SignalData next = signals.peekPending(each.signalName());
-            if (next != null && signals.arrivalOf(next) < earliest) {
+            if (next != null && (winner == null || signals.arrivalOf(next) < earliest)) {
                 earliest = signals.arrivalOf(next);
                 winner = each;
             }
         }
-        if (winner != null) {
-            winner.complete(signals.pollPending(winner.signalName()));
-        }
+        winner.complete(signals.pollPending(winner.signalName()));
+        return winner;
     }
 
     // A multiple wait: one delivery for each of its events.

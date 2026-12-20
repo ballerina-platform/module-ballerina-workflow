@@ -20,6 +20,7 @@ package io.ballerina.lib.workflow.context;
 
 import io.ballerina.lib.workflow.utils.TypesUtil;
 import io.ballerina.runtime.api.types.Type;
+import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.internal.scheduling.Scheduler;
 import io.ballerina.runtime.internal.scheduling.Strand;
 import io.ballerina.runtime.internal.values.FutureValue;
@@ -163,6 +164,11 @@ public class TemporalFutureValue extends FutureValue {
         if (waits != null) {
             waits.takeIfDelivered(this);
         }
+    }
+
+    boolean tookErrorValue() {
+        return completableFuture.isDone() && !completableFuture.isCompletedExceptionally()
+                && completableFuture.getNow(null) instanceof BError;
     }
 
     void complete(SignalAwaitWrapper.SignalData signalData) {

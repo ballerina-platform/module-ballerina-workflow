@@ -213,7 +213,9 @@ The rules, for `while` and `foreach` loops and for waits written one after anoth
 - `wait events.a | events.b` takes the delivery that arrived first; the other data name keeps its delivery for a later wait.
   An error value does not end it: the wait takes that delivery, skips it, and takes the next one from the other data names. It returns an error only when every one of them delivered an error.
 - `wait {a: events.a, b: events.b}` takes one delivery of each; a delivery that is an error stays in its field.
-- `ctx->await` takes deliveries only when the wait is satisfied. A wait that times out takes nothing.
+- `ctx->await` takes deliveries only when the wait is satisfied, and then it takes every one of its data names that has a delivery, even beyond `minCount`. A wait that times out takes nothing.
+- All of these share one queue per data name: a `wait events.a | events.b` that takes `a` leaves the next `a` for a following `wait {...}` or `ctx->await`.
+- A data name listed twice in one wait, as in `ctx->await([events.a, events.a])` or `wait {x: events.a, y: events.a}`, takes one delivery and returns it in both places.
 - To use a value again, keep it in a variable; a second `wait` does not return it again.
 
 Runs started on version 1.1.0 or later follow these rules. Runs started on an earlier version keep their earlier behaviour, where a second `wait` on the same data returned the first value, so they replay unchanged.
@@ -404,7 +406,7 @@ The timeout participates in Temporal's durable timer infrastructure — if the w
 
 ### Relationship to the `wait` Keyword
 
-`ctx->await` complements — rather than replaces — the `wait` keyword. For single-future waits (e.g. `check wait events.approval`), the plain `wait` syntax remains idiomatic. To wait for every one of a few events, `wait {ops: events.ops, compliance: events.compliance}` returns a record with one field per event. Its fields are `T|error`, and the compiler then treats those events as `future<T|error>` for the rest of the workflow: a later `wait` on one of them needs `check`, and `ctx->await` cannot take them. `ctx->await` is the right choice when you need to coordinate multiple futures, set a quorum count, or apply a deadline.
+`ctx->await` complements — rather than replaces — the `wait` keyword. For single-future waits (e.g. `check wait events.approval`), the plain `wait` syntax remains idiomatic. To wait for every one of a few events, `wait {ops: events.ops, compliance: events.compliance}` returns a record with one field per event. Its fields are `T|error`, and the compiler then treats those events as `future<T|error>` for the rest of the workflow: a later `wait` on one of them needs `check`, and `ctx->await` cannot take them. A multiple wait on an events record type declared in another package is rejected with `WORKFLOW_129`; declare the record in your own package. `ctx->await` is the right choice when you need to coordinate multiple futures, set a quorum count, or apply a deadline.
 
 ## What's Next
 

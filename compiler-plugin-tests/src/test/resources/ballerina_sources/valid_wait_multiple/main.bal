@@ -15,6 +15,7 @@
 // under the License.
 
 import ballerina/workflow;
+import valid_wait_multiple.approvals;
 
 type Input record {|
     string id;
@@ -125,6 +126,35 @@ function bothApproved(ApprovalEvents events) returns boolean|error {
 @workflow:Workflow
 function waitThroughAHelper(workflow:Context ctx, Input input, ApprovalEvents events) returns Result|error {
     return {status: check bothApproved(events) ? "APPROVED" : "REJECTED"};
+}
+
+type DecisionFuture future<ApprovalDecision>;
+
+// Local copies of the events' futures, beside an event typed through a future type definition.
+@workflow:Workflow
+function waitOnLocalCopies(
+    workflow:Context ctx,
+    Input input,
+    record {|
+        future<ApprovalDecision> ops;
+        future<ApprovalDecision> compliance;
+        DecisionFuture audit;
+    |} events
+) returns Result|error {
+    var ops = events.ops;
+    var compliance = events.compliance;
+    record {|ApprovalDecision|error ops; ApprovalDecision|error compliance;|} decisions = wait {ops, compliance};
+    boolean approved = (check decisions.ops).approved && (check decisions.compliance).approved;
+    ApprovalDecision _ = check wait ops;
+    return {status: approved ? "APPROVED" : "REJECTED"};
+}
+
+// A multiple wait on an events record from another module of the package.
+@workflow:Workflow
+function waitOnAnotherModulesEvents(workflow:Context ctx, Input input, approvals:ReviewEvents events)
+        returns string|error {
+    record {|string|error legal; string|error finance;|} both = wait {legal: events.legal, finance: events.finance};
+    return check both.legal + check both.finance;
 }
 
 // sendData is checked against the declared type of an event a multiple wait uses.

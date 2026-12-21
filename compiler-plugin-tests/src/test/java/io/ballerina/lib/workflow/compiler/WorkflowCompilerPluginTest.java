@@ -265,8 +265,8 @@ public class WorkflowCompilerPluginTest {
     public void testInvalidEventDeclaredError() {
         String packagePath = "invalid_event_declared_error";
         DiagnosticResult diagnosticResult = getValidationDiagnosticResult(packagePath);
-        Assert.assertEquals(diagnosticResult.errorCount(), 2,
-                "Expected WORKFLOW_129 for the two events declared with error, not for the widened ones. "
+        Assert.assertEquals(diagnosticResult.errorCount(), 4,
+                "Expected WORKFLOW_129 for the four events declared with error, not for the widened ones. "
                         + "Diagnostics: " + getDiagnosticMessages(diagnosticResult));
         assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_129);
     }

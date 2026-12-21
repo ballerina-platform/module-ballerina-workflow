@@ -24,6 +24,7 @@ import ballerina/test;
 isolated int loopDraftCalls = 0;
 isolated int loopPublishCalls = 0;
 isolated int loopTimeoutMarks = 0;
+isolated int loopPassMarks = 0;
 
 @Activity
 isolated function loopPrepareDraft(int pass) returns string|error {
@@ -50,6 +51,14 @@ isolated function loopStageItem(string item) returns string|error {
 isolated function loopMarkTimeout(int pass) returns int|error {
     lock {
         loopTimeoutMarks += 1;
+    }
+    return pass;
+}
+
+@Activity
+isolated function loopMarkPass(int pass) returns int|error {
+    lock {
+        loopPassMarks += 1;
     }
     return pass;
 }
@@ -245,6 +254,93 @@ function loopAlternateErrorsWorkflow(Context ctx, int passes,
     return picks;
 }
 
+// An alternate wait and a multiple wait on the same events in one pass: both take from one queue per event.
+@Workflow
+function loopAlternateThenMultipleWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; |} events) returns string[]|error {
+    string[] passesTaken = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        string first = check wait events.a | events.b;
+        record {| string|error a; string|error b; |} both = wait {a: events.a, b: events.b};
+        passesTaken.push(first + " then " + check both.a + "+" + check both.b);
+    }
+    return passesTaken;
+}
+
+@Workflow
+function loopThreeWayMultipleWaitWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; future<string> c; |} events) returns string[]|error {
+    string[] triples = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        record {| string|error a; string|error b; string|error c; |} all =
+            wait {a: events.a, b: events.b, c: events.c};
+        triples.push(check all.a + "+" + check all.b + "+" + check all.c);
+    }
+    return triples;
+}
+
+@Workflow
+function loopThreeWayAlternateWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; future<string> c; |} events) returns string[]|error {
+    string[] picks = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        string pick = check wait events.a | events.b | events.c;
+        picks.push(pick);
+    }
+    return picks;
+}
+
+// A partial ctx->await (minCount 1) each time go arrives: it takes every delivery that is there by then.
+@Workflow
+function loopPartialAwaitWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; future<string> go; |} events) returns string[]|error {
+    string[] got = [];
+    foreach int pass in 1 ... passes {
+        string _ = check wait events.go;
+        [string?, string?] [a, b] = check ctx->await([events.a, events.b], 1);
+        got.push(string `${a ?: "-"}+${b ?: "-"}`);
+        int _ = check ctx->callActivity(loopMarkPass, {pass});
+    }
+    return got;
+}
+
+// An alternate wait, then a ctx->await on the same events: the await needs a delivery of each after it.
+@Workflow
+function loopAlternateThenAwaitWorkflow(Context ctx, int passes,
+        record {| future<string> a; future<string> b; |} events) returns string[]|error {
+    string[] passesTaken = [];
+    foreach int pass in 1 ... passes {
+        string _ = check ctx->callActivity(loopStageItem, {item: string `pass ${pass}`});
+        string first = check wait events.a | events.b;
+        [string, string] [a, b] = check ctx->await([events.a, events.b]);
+        passesTaken.push(string `${first} then ${a}+${b}`);
+    }
+    return passesTaken;
+}
+
+// One event listed twice in a ctx->await is one future: it takes one delivery.
+@Workflow
+function loopAwaitSameEventTwiceWorkflow(Context ctx, string caseId,
+        record {| future<string> a; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    [string, string] [first, again] = check ctx->await([events.a, events.a]);
+    string next = check wait events.a;
+    return [first, again, next];
+}
+
+// One event in two fields of a multiple wait.
+@Workflow
+function loopMultipleWaitSameEventTwiceWorkflow(Context ctx, string caseId,
+        record {| future<string> a; |} events) returns string[]|error {
+    string _ = check ctx->callActivity(loopStageItem, {item: caseId});
+    record {| string|error x; string|error y; |} both = wait {x: events.a, y: events.a};
+    string next = check wait events.a;
+    return [check both.x, check both.y, next];
+}
+
 isolated function describeDelivery(string|error delivery) returns string =>
     delivery is error ? "error " + delivery.message() : delivery;
 
@@ -256,7 +352,8 @@ function setupEventWaitLoopTests() returns error? {
         "loopPrepareDraft": loopPrepareDraft,
         "loopPublishDraft": loopPublishDraft,
         "loopStageItem": loopStageItem,
-        "loopMarkTimeout": loopMarkTimeout
+        "loopMarkTimeout": loopMarkTimeout,
+        "loopMarkPass": loopMarkPass
     };
     _ = check registerWorkflowForTest(loopReworkWorkflow, "loopReworkWorkflow", activities);
     _ = check registerWorkflowForTest(loopFixedPassesWorkflow, "loopFixedPassesWorkflow", activities);
@@ -273,6 +370,17 @@ function setupEventWaitLoopTests() returns error? {
             activities);
     _ = check registerWorkflowForTest(loopMultipleWaitErrorsWorkflow, "loopMultipleWaitErrorsWorkflow", activities);
     _ = check registerWorkflowForTest(loopAlternateErrorsWorkflow, "loopAlternateErrorsWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAlternateThenMultipleWorkflow, "loopAlternateThenMultipleWorkflow",
+            activities);
+    _ = check registerWorkflowForTest(loopThreeWayMultipleWaitWorkflow, "loopThreeWayMultipleWaitWorkflow",
+            activities);
+    _ = check registerWorkflowForTest(loopThreeWayAlternateWorkflow, "loopThreeWayAlternateWorkflow", activities);
+    _ = check registerWorkflowForTest(loopPartialAwaitWorkflow, "loopPartialAwaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAlternateThenAwaitWorkflow, "loopAlternateThenAwaitWorkflow", activities);
+    _ = check registerWorkflowForTest(loopAwaitSameEventTwiceWorkflow, "loopAwaitSameEventTwiceWorkflow",
+            activities);
+    _ = check registerWorkflowForTest(loopMultipleWaitSameEventTwiceWorkflow,
+            "loopMultipleWaitSameEventTwiceWorkflow", activities);
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
@@ -503,6 +611,103 @@ function testMultipleWaitHoldsUntilEveryEventArrives() returns error? {
 }
 
 @test:Config {groups: ["unit", "event-wait-loop"]}
+function testAlternateThenMultipleWaitTakeFromOneQueue() returns error? {
+    string id = check run(loopAlternateThenMultipleWorkflow, 2);
+    foreach [string, string] [event, value] in [["a", "a1"], ["a", "a2"], ["b", "b1"], ["b", "b2"], ["b", "b3"]] {
+        check sendData(loopAlternateThenMultipleWorkflow, id, event, value);
+    }
+    // Pass 2's alternate wait takes b2, the earliest left; its multiple wait then holds for a third a.
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "Pass 2's multiple wait holds until a3 arrives");
+    check replayHistoryJson(check exportHistoryJson(id));
+    check sendData(loopAlternateThenMultipleWorkflow, id, "a", "a3");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["a1 then a2+b1", "b2 then a3+b3"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testThreeWayMultipleWaitPairsUnevenArrivals() returns error? {
+    string id = check run(loopThreeWayMultipleWaitWorkflow, 2);
+    foreach [string, string] [event, value] in [["a", "a1"], ["a", "a2"], ["c", "c1"], ["b", "b1"], ["c", "c2"]] {
+        check sendData(loopThreeWayMultipleWaitWorkflow, id, event, value);
+    }
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "Pass 2 holds for a second b");
+    check sendData(loopThreeWayMultipleWaitWorkflow, id, "b", "b2");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["a1+b1+c1", "a2+b2+c2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testThreeWayAlternateWaitTakesDeliveriesInArrivalOrder() returns error? {
+    string id = check run(loopThreeWayAlternateWorkflow, 4);
+    foreach [string, string] [event, value] in [["c", "c1"], ["a", "a1"], ["c", "c2"], ["b", "b1"]] {
+        check sendData(loopThreeWayAlternateWorkflow, id, event, value);
+    }
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["c1", "a1", "c2", "b1"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testPartialAwaitTakesEveryDeliveryThatIsThere() returns error? {
+    int marksBefore = passMarkCount();
+    string id = check run(loopPartialAwaitWorkflow, 3);
+    // Pass 1 finds a and b both there and takes both; pass 2 finds only a, pass 3 only b.
+    check sendData(loopPartialAwaitWorkflow, id, "a", "a1");
+    check sendData(loopPartialAwaitWorkflow, id, "b", "b1");
+    check sendData(loopPartialAwaitWorkflow, id, "go", "go");
+    check waitForCount(passMarkCount, marksBefore + 1);
+    check sendData(loopPartialAwaitWorkflow, id, "a", "a2");
+    check sendData(loopPartialAwaitWorkflow, id, "go", "go");
+    check waitForCount(passMarkCount, marksBefore + 2);
+    check sendData(loopPartialAwaitWorkflow, id, "b", "b2");
+    check sendData(loopPartialAwaitWorkflow, id, "go", "go");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["a1+b1", "a2+-", "-+b2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAwaitAfterAnAlternateWaitNeedsADeliveryOfEach() returns error? {
+    string id = check run(loopAlternateThenAwaitWorkflow, 1);
+    check sendData(loopAlternateThenAwaitWorkflow, id, "b", "b1");
+    check sendData(loopAlternateThenAwaitWorkflow, id, "a", "a1");
+    runtime:sleep(1);
+    InstanceStatus status = check getStatus(id);
+    test:assertEquals(status, RUNNING, "The alternate wait took b1, so the await holds for a second b");
+    check replayHistoryJson(check exportHistoryJson(id));
+    check sendData(loopAlternateThenAwaitWorkflow, id, "b", "b2");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["b1 then a1+b2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testAwaitListingAnEventTwiceTakesOneDelivery() returns error? {
+    string id = check run(loopAwaitSameEventTwiceWorkflow, "CASE-LOOP-6");
+    check sendData(loopAwaitSameEventTwiceWorkflow, id, "a", "a1");
+    check sendData(loopAwaitSameEventTwiceWorkflow, id, "a", "a2");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["a1", "a1", "a2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
+function testMultipleWaitNamingAnEventTwiceTakesOneDelivery() returns error? {
+    string id = check run(loopMultipleWaitSameEventTwiceWorkflow, "CASE-LOOP-7");
+    check sendData(loopMultipleWaitSameEventTwiceWorkflow, id, "a", "a1");
+    check sendData(loopMultipleWaitSameEventTwiceWorkflow, id, "a", "a2");
+    string[] got = check waitForResult(id, timeout = {seconds: 30});
+    test:assertEquals(got, ["a1", "a1", "a2"]);
+    check verifyLoopHistory(id);
+}
+
+@test:Config {groups: ["unit", "event-wait-loop"]}
 function testAHistoryRecordedBeforeRepeatableWaitsReplays() returns error? {
     // Captured on 1.0.5, where pass 2 and 3 reused pass 1's review. The version gate keeps that on replay.
     check replayHistoryFile(LEGACY_ONE_SHOT_HISTORY);
@@ -547,5 +752,11 @@ isolated function publishCount() returns int {
 isolated function timeoutMarkCount() returns int {
     lock {
         return loopTimeoutMarks;
+    }
+}
+
+isolated function passMarkCount() returns int {
+    lock {
+        return loopPassMarks;
     }
 }

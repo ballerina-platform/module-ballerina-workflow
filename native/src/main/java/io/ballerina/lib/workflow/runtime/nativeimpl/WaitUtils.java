@@ -115,13 +115,15 @@ public final class WaitUtils {
         }
         uniqueFutures = java.util.Arrays.copyOf(uniqueFutures, uniqueCount);
 
+        // A minCount of the list's length, the default, means all of them, however often one is listed.
+        long wanted = minCount == originalTotal ? uniqueCount : minCount;
         // Validate minCount as long before casting to int to avoid truncation overflow.
-        if ((minCount < 1 && uniqueCount > 0) || minCount > uniqueCount) {
+        if ((wanted < 1 && uniqueCount > 0) || wanted > uniqueCount) {
             return ErrorCreator.createError(StringUtils.fromString(
                     "Invalid minCount=" + minCount + " for " + uniqueCount +
                             " futures: minCount must be between 1 and " + uniqueCount));
         }
-        int required = (int) minCount;
+        int required = (int) wanted;
 
         // Final aliases required for use inside lambda expressions.
         final FutureValue[] lambdaFutures = uniqueFutures;

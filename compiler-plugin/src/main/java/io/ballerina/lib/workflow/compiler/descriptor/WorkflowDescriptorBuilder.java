@@ -200,7 +200,8 @@ public final class WorkflowDescriptorBuilder {
                             && WorkflowPluginUtils.hasWorkflowAnnotation(fnDef, semanticModel,
                                     WorkflowConstants.PROCESS_ANNOTATION)) {
                         Map<String, Object> entry =
-                                buildWorkflowEntry(fnDef, semanticModel, moduleQName, major);
+                                buildWorkflowEntry(fnDef, semanticModel, moduleQName, major,
+                                        currentPackage, compilation);
                         if (entry != null) {
                             String name = (String) entry.get(NAME);
                             if ((workflows.putIfAbsent(name, entry) != null || agents.containsKey(name))
@@ -272,7 +273,8 @@ public final class WorkflowDescriptorBuilder {
     }
 
     private static Map<String, Object> buildWorkflowEntry(FunctionDefinitionNode fnDef, SemanticModel semanticModel,
-                                                   String moduleQName, String major) {
+                                                   String moduleQName, String major, Package currentPackage,
+                                                   PackageCompilation compilation) {
         Optional<Symbol> symbol = semanticModel.symbol(fnDef);
         if (symbol.isEmpty() || symbol.get().kind() != SymbolKind.FUNCTION) {
             return null;
@@ -288,7 +290,6 @@ public final class WorkflowDescriptorBuilder {
 
         List<ParameterSymbol> inputParams = new ArrayList<>();
         RecordTypeSymbol eventsRecord = null;
-        String eventsParamName = null;
         for (ParameterSymbol param : dataParameters(fnSymbol.typeDescriptor().params().orElse(List.of()))) {
             TypeSymbol effective = DescriptorSchemaGen.dereference(param.typeDescriptor(), 0);
             if (effective == null) {
@@ -300,14 +301,12 @@ public final class WorkflowDescriptorBuilder {
             if (effective.typeKind() == TypeDescKind.RECORD
                     && isEventsRecord((RecordTypeSymbol) effective)) {
                 eventsRecord = (RecordTypeSymbol) effective;
-                eventsParamName = param.getName().orElse(null);
                 continue;
             }
             inputParams.add(param);
         }
         entry.put(INPUT, DescriptorSchemaGen.parameterSlot(inputParams));
-        entry.put(EVENTS, buildWorkflowEvents(eventsRecord, semanticModel,
-                WorkflowPluginUtils.multipleWaitEvents(fnDef, eventsParamName)));
+        entry.put(EVENTS, buildWorkflowEvents(eventsRecord, semanticModel, currentPackage, compilation));
 
         WorkflowBodyCollector collector = new WorkflowBodyCollector(semanticModel);
         fnDef.functionBody().accept(collector);
@@ -336,7 +335,7 @@ public final class WorkflowDescriptorBuilder {
     }
 
     private static List<Object> buildWorkflowEvents(RecordTypeSymbol eventsRecord, SemanticModel semanticModel,
-                                                    Set<String> widenedEvents) {
+                                                    Package currentPackage, PackageCompilation compilation) {
         List<Object> events = new ArrayList<>();
         if (eventsRecord == null) {
             return events;
@@ -347,8 +346,9 @@ public final class WorkflowDescriptorBuilder {
             TypeSymbol payloadType = null;
             if (fieldType instanceof io.ballerina.compiler.api.symbols.FutureTypeSymbol future) {
                 payloadType = future.typeParameter().orElse(null);
-                if (payloadType != null && widenedEvents.contains(field.getKey())) {
-                    payloadType = WorkflowPluginUtils.eventPayloadType(payloadType, semanticModel);
+                if (payloadType != null) {
+                    payloadType = WorkflowPluginUtils.declaredEventType(field.getValue(), payloadType,
+                            currentPackage, compilation, semanticModel);
                 }
             }
             Map<String, Object> event = new LinkedHashMap<>();

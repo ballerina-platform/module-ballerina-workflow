@@ -28,9 +28,11 @@ import io.ballerina.compiler.api.symbols.ParameterKind;
 import io.ballerina.compiler.api.symbols.ParameterSymbol;
 import io.ballerina.compiler.api.symbols.Qualifiable;
 import io.ballerina.compiler.api.symbols.Qualifier;
+import io.ballerina.compiler.api.symbols.RecordFieldSymbol;
 import io.ballerina.compiler.api.symbols.RecordTypeSymbol;
 import io.ballerina.compiler.api.symbols.Symbol;
 import io.ballerina.compiler.api.symbols.SymbolKind;
+import io.ballerina.compiler.api.symbols.TypeDefinitionSymbol;
 import io.ballerina.compiler.api.symbols.TypeDescKind;
 import io.ballerina.compiler.api.symbols.TypeReferenceTypeSymbol;
 import io.ballerina.compiler.api.symbols.TypeSymbol;
@@ -39,26 +41,33 @@ import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.api.values.ConstantValue;
 import io.ballerina.compiler.syntax.tree.AnnotationNode;
 import io.ballerina.compiler.syntax.tree.ExpressionNode;
-import io.ballerina.compiler.syntax.tree.FieldAccessExpressionNode;
 import io.ballerina.compiler.syntax.tree.FunctionArgumentNode;
 import io.ballerina.compiler.syntax.tree.FunctionDefinitionNode;
+import io.ballerina.compiler.syntax.tree.IntersectionTypeDescriptorNode;
 import io.ballerina.compiler.syntax.tree.MetadataNode;
+import io.ballerina.compiler.syntax.tree.ModulePartNode;
 import io.ballerina.compiler.syntax.tree.Node;
 import io.ballerina.compiler.syntax.tree.NodeList;
-import io.ballerina.compiler.syntax.tree.NodeVisitor;
+import io.ballerina.compiler.syntax.tree.OptionalTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.ParameterizedTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.ParenthesisedTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.QualifiedNameReferenceNode;
+import io.ballerina.compiler.syntax.tree.RecordFieldNode;
 import io.ballerina.compiler.syntax.tree.RemoteMethodCallActionNode;
 import io.ballerina.compiler.syntax.tree.SeparatedNodeList;
 import io.ballerina.compiler.syntax.tree.SimpleNameReferenceNode;
 import io.ballerina.compiler.syntax.tree.SyntaxKind;
-import io.ballerina.compiler.syntax.tree.WaitFieldNode;
-import io.ballerina.compiler.syntax.tree.WaitFieldsListNode;
+import io.ballerina.compiler.syntax.tree.UnionTypeDescriptorNode;
+import io.ballerina.projects.Document;
+import io.ballerina.projects.DocumentId;
+import io.ballerina.projects.Module;
+import io.ballerina.projects.Package;
+import io.ballerina.projects.PackageCompilation;
 import io.ballerina.tools.diagnostics.Location;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Utility methods shared across workflow compiler plugin components.
@@ -318,30 +327,91 @@ public final class WorkflowPluginUtils {
         return typeSymbol;
     }
 
-    // The events a workflow reads in a multiple wait, `wait {a: events.a}`: the compiler widens only those.
-    public static Set<String> multipleWaitEvents(FunctionDefinitionNode functionNode, String eventsParamName) {
-        Set<String> names = new HashSet<>();
-        if (eventsParamName == null) {
-            return names;
-        }
-        functionNode.functionBody().accept(new NodeVisitor() {
-            @Override
-            public void visit(WaitFieldsListNode waitFields) {
-                for (Node field : waitFields.waitFields()) {
-                    if (field instanceof WaitFieldNode waitField
-                            && waitField.waitFutureExpr() instanceof FieldAccessExpressionNode access
-                            && access.expression() instanceof SimpleNameReferenceNode target
-                            && eventsParamName.equals(target.name().text())) {
-                        names.add(access.fieldName().toSourceCode().trim());
-                    }
-                }
-            }
-        });
-        return names;
+    // The T an event was declared with. A multiple wait widens the future's T to T|error in place on the record
+    // field's own type, so every function using that record sees the widened type, wherever the wait is. The
+    // field's source decides: error is dropped unless the source declares it. A record from another package has
+    // no source here, so error is dropped from it.
+    public static TypeSymbol declaredEventType(RecordFieldSymbol field, TypeSymbol innerType, Package currentPackage,
+                                               PackageCompilation compilation, SemanticModel semanticModel) {
+        boolean declaresError = declaresErrorPayload(field, currentPackage, compilation).orElse(false);
+        return declaresError ? innerType : eventPayloadType(innerType, semanticModel);
     }
 
-    // A multiple wait widens each of its futures' type to T|error in place, events record fields included.
-    // This gives back the T the event was declared with; use it only for events in multipleWaitEvents.
+    private static Optional<Boolean> declaresErrorPayload(RecordFieldSymbol field, Package currentPackage,
+                                                          PackageCompilation compilation) {
+        Optional<Location> location = field.getLocation();
+        Optional<ModuleSymbol> owner = field.getModule();
+        if (location.isEmpty() || owner.isEmpty() || currentPackage == null || compilation == null
+                || !owner.get().id().orgName().equals(currentPackage.packageOrg().value())
+                || !owner.get().id().packageName().equals(currentPackage.packageName().value())) {
+            return Optional.empty();
+        }
+        for (Module module : currentPackage.modules()) {
+            if (!module.moduleName().toString().equals(owner.get().id().moduleName())) {
+                continue;
+            }
+            String fileName = location.get().lineRange().fileName();
+            for (DocumentId documentId : module.documentIds()) {
+                Document document = module.document(documentId);
+                if (!document.name().equals(fileName)) {
+                    continue;
+                }
+                ModulePartNode root = document.syntaxTree().rootNode();
+                Node node = root.findNode(location.get().textRange());
+                while (node != null) {
+                    if (node instanceof RecordFieldNode recordField) {
+                        return recordField.typeName() instanceof ParameterizedTypeDescriptorNode future
+                                && future.typeParamNode().isPresent()
+                                ? Optional.of(mentionsError(future.typeParamNode().get().typeNode(),
+                                        compilation.getSemanticModel(module.moduleId())))
+                                : Optional.empty();
+                    }
+                    node = node.parent();
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean mentionsError(Node typeNode, SemanticModel semanticModel) {
+        if (typeNode.kind() == SyntaxKind.ERROR_TYPE_DESC) {
+            return true;
+        }
+        if (typeNode instanceof UnionTypeDescriptorNode union) {
+            return mentionsError(union.leftTypeDesc(), semanticModel)
+                    || mentionsError(union.rightTypeDesc(), semanticModel);
+        }
+        if (typeNode instanceof IntersectionTypeDescriptorNode intersection) {
+            return mentionsError(intersection.leftTypeDesc(), semanticModel)
+                    || mentionsError(intersection.rightTypeDesc(), semanticModel);
+        }
+        if (typeNode instanceof ParenthesisedTypeDescriptorNode parenthesised) {
+            return mentionsError(parenthesised.typedesc(), semanticModel);
+        }
+        if (typeNode instanceof OptionalTypeDescriptorNode optional) {
+            return mentionsError(optional.typeDescriptor(), semanticModel);
+        }
+        if (typeNode instanceof SimpleNameReferenceNode || typeNode instanceof QualifiedNameReferenceNode) {
+            // A named type is its own type, so the widening of the future's T does not reach it.
+            Optional<Symbol> symbol = semanticModel.symbol(typeNode);
+            TypeSymbol named = symbol.filter(TypeDefinitionSymbol.class::isInstance)
+                    .map(s -> ((TypeDefinitionSymbol) s).typeDescriptor())
+                    .orElse(symbol.filter(TypeSymbol.class::isInstance).map(TypeSymbol.class::cast).orElse(null));
+            return named != null && hasErrorMember(named);
+        }
+        return false;
+    }
+
+    private static boolean hasErrorMember(TypeSymbol typeSymbol) {
+        TypeSymbol resolved = resolveTypeReference(typeSymbol);
+        if (resolved.typeKind() == TypeDescKind.ERROR) {
+            return true;
+        }
+        return resolved instanceof UnionTypeSymbol union
+                && union.memberTypeDescriptors().stream().anyMatch(WorkflowPluginUtils::hasErrorMember);
+    }
+
+    // Drops error from an event's T|error; declaredEventType decides when that gives back the declared T.
     public static TypeSymbol eventPayloadType(TypeSymbol innerType, SemanticModel semanticModel) {
         TypeSymbol resolved = resolveTypeReference(innerType);
         if (resolved.typeKind() != TypeDescKind.UNION) {

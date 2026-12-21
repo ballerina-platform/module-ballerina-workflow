@@ -82,6 +82,51 @@ function waitMultipleInALoop(
     return {status: "APPROVED"};
 }
 
+// A multiple wait on a bracketed event and on an event with a quoted name.
+@workflow:Workflow
+function waitMultipleBracketedAndQuoted(
+    workflow:Context ctx,
+    Input input,
+    record {|
+        future<string> 'type;
+        future<string> reviewer;
+    |} events
+) returns string|error {
+    record {|string|error kind; string|error reviewer;|} both = wait {kind: events.'type, reviewer: (events.reviewer)};
+    return check both.kind + check both.reviewer;
+}
+
+type ApprovalEvents record {|
+    future<ApprovalDecision> ops;
+    future<ApprovalDecision> compliance;
+|};
+
+// The multiple wait widens ApprovalEvents' own fields, so the workflows below that share the type see it too.
+@workflow:Workflow
+function waitBothShared(workflow:Context ctx, Input input, ApprovalEvents events) returns Result|error {
+    record {|ApprovalDecision|error ops; ApprovalDecision|error compliance;|} decisions =
+        wait {ops: events.ops, compliance: events.compliance};
+    boolean approved = (check decisions.ops).approved && (check decisions.compliance).approved;
+    return {status: approved ? "APPROVED" : "REJECTED"};
+}
+
+@workflow:Workflow
+function waitEitherShared(workflow:Context ctx, Input input, ApprovalEvents events) returns Result|error {
+    ApprovalDecision decision = check wait events.ops | events.compliance;
+    return {status: decision.approved ? "APPROVED" : "REJECTED"};
+}
+
+function bothApproved(ApprovalEvents events) returns boolean|error {
+    record {|ApprovalDecision|error ops; ApprovalDecision|error compliance;|} decisions =
+        wait {ops: events.ops, compliance: events.compliance};
+    return (check decisions.ops).approved && (check decisions.compliance).approved;
+}
+
+@workflow:Workflow
+function waitThroughAHelper(workflow:Context ctx, Input input, ApprovalEvents events) returns Result|error {
+    return {status: check bothApproved(events) ? "APPROVED" : "REJECTED"};
+}
+
 // sendData is checked against the declared type of an event a multiple wait uses.
 function approveBoth(string workflowId) returns error? {
     check workflow:sendData(waitMultipleInALoop, workflowId, "ops", {approved: true});

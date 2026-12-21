@@ -29,6 +29,7 @@ import io.ballerina.compiler.api.symbols.TypeSymbol;
 import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.syntax.tree.BasicLiteralNode;
 import io.ballerina.compiler.syntax.tree.BinaryExpressionNode;
+import io.ballerina.compiler.syntax.tree.BracedExpressionNode;
 import io.ballerina.compiler.syntax.tree.DoStatementNode;
 import io.ballerina.compiler.syntax.tree.ElseBlockNode;
 import io.ballerina.compiler.syntax.tree.ExpressionNode;
@@ -55,6 +56,8 @@ import io.ballerina.compiler.syntax.tree.SpecificFieldNode;
 import io.ballerina.compiler.syntax.tree.SyntaxKind;
 import io.ballerina.compiler.syntax.tree.Token;
 import io.ballerina.compiler.syntax.tree.WaitActionNode;
+import io.ballerina.compiler.syntax.tree.WaitFieldNode;
+import io.ballerina.compiler.syntax.tree.WaitFieldsListNode;
 import io.ballerina.compiler.syntax.tree.WhileStatementNode;
 import io.ballerina.lib.workflow.compiler.WorkflowConstants;
 import io.ballerina.lib.workflow.compiler.WorkflowPluginUtils;
@@ -941,15 +944,29 @@ public final class WorkflowGraphBuilder {
         public void visit(WaitActionNode waitAction) {
             // `check wait events.approval` — and its alternate form
             // `wait events.a | events.b`, which waits on whichever arrives first.
+            // A multiple wait, `wait {a: events.a, b: events.b}`, waits for all of them: its names join with &.
             List<String> eventNames = new ArrayList<>();
             collectEventNames(waitAction.waitFutureExpr(), eventNames);
             if (eventNames.isEmpty()) {
                 return;
             }
-            addNode(KIND_EVENT_WAIT, "wait", String.join("|", eventNames), null, waitAction);
+            String separator = waitAction.waitFutureExpr() instanceof WaitFieldsListNode ? "&" : "|";
+            addNode(KIND_EVENT_WAIT, "wait", String.join(separator, eventNames), null, waitAction);
         }
 
         private void collectEventNames(Node expression, List<String> names) {
+            if (expression instanceof WaitFieldsListNode fields) {
+                for (Node field : fields.waitFields()) {
+                    if (field instanceof WaitFieldNode waitField) {
+                        collectEventNames(waitField.waitFutureExpr(), names);
+                    }
+                }
+                return;
+            }
+            if (expression instanceof BracedExpressionNode braced) {
+                collectEventNames(braced.expression(), names);
+                return;
+            }
             if (expression instanceof BinaryExpressionNode binary) {
                 collectEventNames(binary.lhsExpr(), names);
                 collectEventNames(binary.rhsExpr(), names);
@@ -957,7 +974,8 @@ public final class WorkflowGraphBuilder {
             }
             if (expression instanceof FieldAccessExpressionNode fieldAccess
                     && fieldAccess.fieldName() instanceof SimpleNameReferenceNode field) {
-                names.add(field.name().text());
+                String name = field.name().text();
+                names.add(name.startsWith("'") ? name.substring(1) : name);
             }
         }
 

@@ -267,8 +267,7 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
         if (params.size() == 2) {
             TypeSymbol paramType = params.get(1).typeDescriptor();
             if (isValidEventsType(paramType)) {
-                validateEventFutureTypes(paramType, paramLocation(functionNode, 1), context, semanticModel,
-                        WorkflowPluginUtils.multipleWaitEvents(functionNode, params.get(1).getName().orElse(null)));
+                validateEventFutureTypes(paramType, paramLocation(functionNode, 1), context, semanticModel);
             } else if (!WorkflowPluginUtils.isSubtypeOfAnydata(paramType, semanticModel)) {
                 reportDiagnostic(context, paramLocation(functionNode, 1), WorkflowDiagnostic.WORKFLOW_101);
                 return;
@@ -283,8 +282,7 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
                 reportDiagnostic(context, paramLocation(functionNode, 2), WorkflowDiagnostic.WORKFLOW_102);
                 return;
             }
-            validateEventFutureTypes(eventsType, paramLocation(functionNode, 2), context, semanticModel,
-                    WorkflowPluginUtils.multipleWaitEvents(functionNode, params.get(2).getName().orElse(null)));
+            validateEventFutureTypes(eventsType, paramLocation(functionNode, 2), context, semanticModel);
         }
 
         // Validate return type
@@ -1082,8 +1080,7 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
      * all futures); each non-anydata constraint is reported as {@code WORKFLOW_129}.
      */
     private void validateEventFutureTypes(TypeSymbol typeSymbol, Location location,
-                                          SyntaxNodeAnalysisContext context, SemanticModel semanticModel,
-                                          Set<String> widenedEvents) {
+                                          SyntaxNodeAnalysisContext context, SemanticModel semanticModel) {
         TypeSymbol resolved = WorkflowPluginUtils.resolveTypeReference(typeSymbol);
         if (!(resolved instanceof RecordTypeSymbol recordType)) {
             return;
@@ -1098,9 +1095,8 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
             if (innerTypeOpt.isEmpty()) {
                 continue;
             }
-            TypeSymbol innerType = widenedEvents.contains(entry.getKey())
-                    ? WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel)
-                    : innerTypeOpt.get();
+            TypeSymbol innerType = WorkflowPluginUtils.declaredEventType(entry.getValue(), innerTypeOpt.get(),
+                    context.currentPackage(), context.compilation(), semanticModel);
             if (!WorkflowPluginUtils.isSubtypeOfAnydata(innerType, semanticModel)) {
                 String innerName = innerType.signature();
                 DiagnosticInfo info = new DiagnosticInfo(

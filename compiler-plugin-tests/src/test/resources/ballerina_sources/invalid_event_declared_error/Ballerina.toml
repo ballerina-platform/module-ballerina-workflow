@@ -1,6 +1,6 @@
 [package]
 org = "test_samples"
-name = "invalid_wait_multiple"
+name = "invalid_event_declared_error"
 version = "0.1.0"
 distribution = "2201.13.0"
 

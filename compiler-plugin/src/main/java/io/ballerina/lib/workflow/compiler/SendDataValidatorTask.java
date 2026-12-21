@@ -161,7 +161,7 @@ public class SendDataValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
         if (innerTypeOpt.isEmpty()) {
             return;
         }
-        TypeSymbol expectedType = innerTypeOpt.get();
+        TypeSymbol expectedType = WorkflowPluginUtils.eventPayloadType(innerTypeOpt.get(), semanticModel);
 
         // Constructor expressions (mapping/list/table) are typed by their contextually
         // expected type (`anydata` here), so their static type cannot be compared with

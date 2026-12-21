@@ -29,6 +29,7 @@ import io.ballerina.compiler.api.symbols.TypeSymbol;
 import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.syntax.tree.BasicLiteralNode;
 import io.ballerina.compiler.syntax.tree.BinaryExpressionNode;
+import io.ballerina.compiler.syntax.tree.BracedExpressionNode;
 import io.ballerina.compiler.syntax.tree.DoStatementNode;
 import io.ballerina.compiler.syntax.tree.ElseBlockNode;
 import io.ballerina.compiler.syntax.tree.ExpressionNode;
@@ -44,6 +45,7 @@ import io.ballerina.compiler.syntax.tree.MappingFieldNode;
 import io.ballerina.compiler.syntax.tree.MatchClauseNode;
 import io.ballerina.compiler.syntax.tree.MatchStatementNode;
 import io.ballerina.compiler.syntax.tree.MethodCallExpressionNode;
+import io.ballerina.compiler.syntax.tree.ModulePartNode;
 import io.ballerina.compiler.syntax.tree.NamedArgumentNode;
 import io.ballerina.compiler.syntax.tree.Node;
 import io.ballerina.compiler.syntax.tree.NodeVisitor;
@@ -54,10 +56,14 @@ import io.ballerina.compiler.syntax.tree.SimpleNameReferenceNode;
 import io.ballerina.compiler.syntax.tree.SpecificFieldNode;
 import io.ballerina.compiler.syntax.tree.SyntaxKind;
 import io.ballerina.compiler.syntax.tree.Token;
+import io.ballerina.compiler.syntax.tree.VariableDeclarationNode;
 import io.ballerina.compiler.syntax.tree.WaitActionNode;
+import io.ballerina.compiler.syntax.tree.WaitFieldNode;
+import io.ballerina.compiler.syntax.tree.WaitFieldsListNode;
 import io.ballerina.compiler.syntax.tree.WhileStatementNode;
 import io.ballerina.lib.workflow.compiler.WorkflowConstants;
 import io.ballerina.lib.workflow.compiler.WorkflowPluginUtils;
+import io.ballerina.tools.diagnostics.Location;
 import io.ballerina.tools.text.LineRange;
 
 import java.util.ArrayList;
@@ -123,6 +129,8 @@ public final class WorkflowGraphBuilder {
     /** Condition and pattern labels are display text; cap them so one long expression cannot
      * dominate the document that ships in every heartbeat. */
     private static final int MAX_LABEL_LENGTH = 120;
+    // How many local copies of a future a wait node follows back to the event, as in `var b = a; wait b;`.
+    private static final int MAX_ALIAS_HOPS = 4;
 
     // Where the step id lands when a caller passes it positionally rather than by name:
     // callActivity(activityFunction, args, T, stepId, *options) and
@@ -941,24 +949,62 @@ public final class WorkflowGraphBuilder {
         public void visit(WaitActionNode waitAction) {
             // `check wait events.approval` — and its alternate form
             // `wait events.a | events.b`, which waits on whichever arrives first.
+            // A multiple wait, `wait {a: events.a, b: events.b}`, waits for all of them: its names join with &.
             List<String> eventNames = new ArrayList<>();
-            collectEventNames(waitAction.waitFutureExpr(), eventNames);
+            collectEventNames(waitAction.waitFutureExpr(), eventNames, 0);
             if (eventNames.isEmpty()) {
                 return;
             }
-            addNode(KIND_EVENT_WAIT, "wait", String.join("|", eventNames), null, waitAction);
+            String separator = waitAction.waitFutureExpr() instanceof WaitFieldsListNode ? "&" : "|";
+            addNode(KIND_EVENT_WAIT, "wait", String.join(separator, eventNames), null, waitAction);
         }
 
-        private void collectEventNames(Node expression, List<String> names) {
+        private void collectEventNames(Node expression, List<String> names, int aliasHops) {
+            if (expression instanceof WaitFieldsListNode fields) {
+                for (Node field : fields.waitFields()) {
+                    // `wait {a: f}` names its future; the shorthand `wait {f}` is the future itself.
+                    collectEventNames(field instanceof WaitFieldNode waitField ? waitField.waitFutureExpr() : field,
+                            names, aliasHops);
+                }
+                return;
+            }
+            if (expression instanceof BracedExpressionNode braced) {
+                collectEventNames(braced.expression(), names, aliasHops);
+                return;
+            }
             if (expression instanceof BinaryExpressionNode binary) {
-                collectEventNames(binary.lhsExpr(), names);
-                collectEventNames(binary.rhsExpr(), names);
+                collectEventNames(binary.lhsExpr(), names, aliasHops);
+                collectEventNames(binary.rhsExpr(), names, aliasHops);
                 return;
             }
             if (expression instanceof FieldAccessExpressionNode fieldAccess
                     && fieldAccess.fieldName() instanceof SimpleNameReferenceNode field) {
-                names.add(field.name().text());
+                String name = field.name().text();
+                names.add(name.startsWith("'") ? name.substring(1) : name);
+                return;
             }
+            // A local copy of an event's future, `future<T> approval = events.ops;`, waits on that event.
+            if (expression instanceof SimpleNameReferenceNode && aliasHops < MAX_ALIAS_HOPS) {
+                aliasedFuture(expression).ifPresent(initializer ->
+                        collectEventNames(initializer, names, aliasHops + 1));
+            }
+        }
+
+        private Optional<ExpressionNode> aliasedFuture(Node reference) {
+            Optional<Location> location = semanticModel.symbol(reference)
+                    .filter(symbol -> symbol.kind() == SymbolKind.VARIABLE)
+                    .flatMap(Symbol::getLocation);
+            if (location.isEmpty() || !location.get().lineRange().fileName()
+                    .equals(reference.location().lineRange().fileName())) {
+                return Optional.empty();
+            }
+            ModulePartNode root = reference.syntaxTree().rootNode();
+            for (Node node = root.findNode(location.get().textRange()); node != null; node = node.parent()) {
+                if (node instanceof VariableDeclarationNode declaration) {
+                    return declaration.initializer();
+                }
+            }
+            return Optional.empty();
         }
 
         // ── Node construction ─────────────────────────────────────────────

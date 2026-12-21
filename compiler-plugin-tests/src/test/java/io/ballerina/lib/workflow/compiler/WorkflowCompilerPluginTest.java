@@ -20,8 +20,11 @@ package io.ballerina.lib.workflow.compiler;
 
 import io.ballerina.projects.DiagnosticResult;
 import io.ballerina.projects.DocumentId;
+import io.ballerina.projects.JBallerinaBackend;
+import io.ballerina.projects.JvmTarget;
 import io.ballerina.projects.Module;
 import io.ballerina.projects.ModuleId;
+import io.ballerina.projects.PackageCompilation;
 import io.ballerina.projects.ProjectEnvironmentBuilder;
 import io.ballerina.projects.directory.BuildProject;
 import io.ballerina.projects.environment.Environment;
@@ -34,10 +37,15 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * Tests for workflow compiler plugin.
@@ -261,6 +269,82 @@ public class WorkflowCompilerPluginTest {
         assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_129);
     }
 
+    @Test(groups = "invalid")
+    public void testInvalidEventDeclaredError() {
+        String packagePath = "invalid_event_declared_error";
+        DiagnosticResult diagnosticResult = getValidationDiagnosticResult(packagePath);
+        Assert.assertEquals(diagnosticResult.errorCount(), 4,
+                "Expected WORKFLOW_129 for the four events declared with error, not for the widened ones. "
+                        + "Diagnostics: " + getDiagnosticMessages(diagnosticResult));
+        assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_129);
+    }
+
+    @Test
+    public void testImportedEventsRecordKeepsItsTypes() throws IOException {
+        // The events record comes from another package, published to the test distribution's repository as a bala.
+        Path balaRoot = DISTRIBUTION_PATH.resolve(Paths.get("repo", "bala", "test_samples"));
+        Path cacheRoot = DISTRIBUTION_PATH.resolve(Paths.get("repo", "cache", "test_samples"));
+        Path balaDir = Files.createTempDirectory("imported-events-bala");
+        try {
+            BuildProject library = BuildProject.load(getEnvironmentBuilder(),
+                    RESOURCE_DIRECTORY.resolve("imported_events_lib"));
+            PackageCompilation libraryCompilation = library.currentPackage().getCompilation();
+            Assert.assertEquals(libraryCompilation.diagnosticResult().errorCount(), 0,
+                    "The library compiles: " + getDiagnosticMessages(libraryCompilation.diagnosticResult()));
+            JBallerinaBackend.from(libraryCompilation, JvmTarget.JAVA_21)
+                    .emit(JBallerinaBackend.OutputType.BALA, balaDir);
+            Path bala;
+            try (Stream<Path> files = Files.list(balaDir)) {
+                bala = files.filter(file -> file.toString().endsWith(".bala")).findFirst().orElseThrow();
+            }
+            unzip(bala, balaRoot.resolve(Paths.get("imported_events_lib", "0.1.0", "any")));
+
+            DiagnosticResult result = getValidationDiagnosticResult("imported_events_consumer");
+            String messages = getDiagnosticMessages(result);
+            // Without the record's source the plugin keeps the types: the declared error of note is rejected,
+            // and so are legal and finance, which the multiple wait widened (the documented limitation).
+            Assert.assertEquals(result.errorCount(), 3, "Expected WORKFLOW_129 for note, legal and finance. "
+                    + "Diagnostics: " + messages);
+            for (String event : List.of("note", "legal", "finance")) {
+                Assert.assertTrue(messages.contains("'" + event + "'"), event + " is reported: " + messages);
+            }
+            assertDiagnosticContains(result, WorkflowDiagnostic.WORKFLOW_129);
+        } finally {
+            deleteTree(balaRoot);
+            deleteTree(cacheRoot);
+            deleteTree(balaDir);
+        }
+    }
+
+    private static void unzip(Path archive, Path destination) throws IOException {
+        Path target = destination.normalize();
+        try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                Path out = target.resolve(entry.getName()).normalize();
+                if (!out.startsWith(target)) {
+                    throw new IOException("Bala entry outside the target: " + entry.getName());
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(out);
+                } else {
+                    Files.createDirectories(out.getParent());
+                    Files.copy(zip, out, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
     @Test(groups = "valid")
     public void testValidEventAnydataTypes() {
         String packagePath = "valid_event_anydata_types";
@@ -449,13 +533,13 @@ public class WorkflowCompilerPluginTest {
         assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_125);
     }
 
-    @Test(groups = "invalid")
-    public void testInvalidWaitMultiple() {
-        String packagePath = "invalid_wait_multiple";
+    @Test(groups = "valid")
+    public void testValidWaitMultiple() {
+        String packagePath = "valid_wait_multiple";
         DiagnosticResult diagnosticResult = getValidationDiagnosticResult(packagePath);
-        Assert.assertTrue(diagnosticResult.errorCount() > 0,
-                "Expected validation error for wait { ... } in @Workflow function");
-        assertDiagnosticContains(diagnosticResult, WorkflowDiagnostic.WORKFLOW_115);
+        Assert.assertEquals(diagnosticResult.errorCount(), 0,
+                "Expected no errors for wait { ... } on events, alone and in a loop. Errors: "
+                        + getDiagnosticMessages(diagnosticResult));
     }
 
     @Test(groups = "valid")

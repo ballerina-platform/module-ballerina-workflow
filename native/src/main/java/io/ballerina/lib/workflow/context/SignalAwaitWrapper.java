@@ -25,7 +25,9 @@ import org.slf4j.Logger;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -74,6 +76,9 @@ public final class SignalAwaitWrapper {
     private final Map<String, Deque<SignalData>> pendingSignals = new ConcurrentHashMap<>();
     private final Map<String, Deque<CompletablePromise<SignalData>>> signalWaiters =
             new ConcurrentHashMap<>();
+    // History order of the queued deliveries, so an alternate wait takes the earliest one across its events.
+    private final Map<SignalData, Long> arrivalOrder = Collections.synchronizedMap(new IdentityHashMap<>());
+    private long arrivals = 0;
     // Replies being signalled back to workflow callers of a durable agent's events. The agent waits for them before
     // it completes, so a reply sent by the turn that ends the conversation is not dropped with the execution.
     private final List<Promise<Void>> eventReplies = new ArrayList<>();
@@ -185,6 +190,7 @@ public final class SignalAwaitWrapper {
                 }
             }
         }
+        arrivalOrder.put(signalData, arrivals++);
         pendingSignals.computeIfAbsent(signalName, k -> new ArrayDeque<>()).addLast(signalData);
         LOGGER.debug("[SignalAwaitWrapper] Signal '{}' queued for FIFO consumption", signalName);
     }
@@ -203,6 +209,7 @@ public final class SignalAwaitWrapper {
         if (pending != null) {
             SignalData next = pending.pollFirst();
             if (next != null) {
+                arrivalOrder.remove(next);
                 CompletablePromise<SignalData> completed = Workflow.newPromise();
                 completed.complete(next);
                 LOGGER.debug("[SignalAwaitWrapper] FIFO take of signal '{}' served from queue", signalName);
@@ -213,6 +220,26 @@ public final class SignalAwaitWrapper {
         signalWaiters.computeIfAbsent(signalName, k -> new ArrayDeque<>()).addLast(waiter);
         LOGGER.debug("[SignalAwaitWrapper] FIFO waiter registered for signal '{}'", signalName);
         return waiter;
+    }
+
+    public SignalData peekPending(String signalName) {
+        Deque<SignalData> pending = pendingSignals.get(signalName);
+        return pending == null ? null : pending.peekFirst();
+    }
+
+    public SignalData pollPending(String signalName) {
+        Deque<SignalData> pending = pendingSignals.get(signalName);
+        SignalData next = pending == null ? null : pending.pollFirst();
+        if (next != null) {
+            arrivalOrder.remove(next);
+        }
+        return next;
+    }
+
+    // Arrival position of a queued delivery; lower arrived earlier.
+    public long arrivalOf(SignalData signalData) {
+        Long position = arrivalOrder.get(signalData);
+        return position == null ? Long.MAX_VALUE : position;
     }
 
     /**
@@ -265,6 +292,7 @@ public final class SignalAwaitWrapper {
                 if (signalData.responder() != null) {
                     responders.add(signalData.responder());
                     iterator.remove();
+                    arrivalOrder.remove(signalData);
                 }
             }
         }

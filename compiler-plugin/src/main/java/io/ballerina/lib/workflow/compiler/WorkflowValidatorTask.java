@@ -62,7 +62,6 @@ import io.ballerina.compiler.syntax.tree.TupleTypeDescriptorNode;
 import io.ballerina.compiler.syntax.tree.TypeDescriptorNode;
 import io.ballerina.compiler.syntax.tree.TypedBindingPatternNode;
 import io.ballerina.compiler.syntax.tree.VariableDeclarationNode;
-import io.ballerina.compiler.syntax.tree.WaitFieldsListNode;
 import io.ballerina.lib.workflow.compiler.descriptor.WorkflowGraphBuilder;
 import io.ballerina.projects.plugins.AnalysisTask;
 import io.ballerina.projects.plugins.SyntaxNodeAnalysisContext;
@@ -109,8 +108,6 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
             validateNoDirectActivityCalls(functionNode, context);
             // Validate no time:utcNow() calls are made (non-deterministic)
             validateNoUtcNowCalls(functionNode, context);
-            // Validate no wait { ... } (multiple wait) is used on event futures
-            validateNoWaitMultiple(functionNode, context);
             // Validate ctx->await usage: futures from events param, type order matches
             validateAwaitUsage(functionNode, context);
             // Validate no concurrency primitives (worker/fork/start) inside @Workflow
@@ -1066,39 +1063,6 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
     }
 
     /**
-     * Validates that no {@code wait { ... }} (multiple wait) expressions are used
-     * inside @Workflow functions. The runtime does not support
-     * {@code handleWaitMultiple} for Temporal event futures. Users should use
-     * {@code wait f1}, {@code wait f1|f2}, or {@code ctx->await()} instead.
-     */
-    private void validateNoWaitMultiple(FunctionDefinitionNode functionNode, SyntaxNodeAnalysisContext context) {
-        WaitMultipleValidator validator = new WaitMultipleValidator(context);
-        functionNode.functionBody().accept(validator);
-    }
-
-    /**
-     * Node visitor that detects {@code wait { f1, f2 }} expressions inside
-     * workflow functions and reports them as compile-time errors.
-     */
-    private static class WaitMultipleValidator extends NodeVisitor {
-        private final SyntaxNodeAnalysisContext context;
-
-        WaitMultipleValidator(SyntaxNodeAnalysisContext context) {
-            this.context = context;
-        }
-
-        @Override
-        public void visit(WaitFieldsListNode waitFieldsListNode) {
-            DiagnosticInfo diagnosticInfo = new DiagnosticInfo(
-                    WorkflowDiagnostic.WORKFLOW_115.getCode(),
-                    WorkflowDiagnostic.WORKFLOW_115.getMessage(),
-                    WorkflowDiagnostic.WORKFLOW_115.getSeverity());
-            context.reportDiagnostic(DiagnosticFactory.createDiagnostic(diagnosticInfo,
-                    waitFieldsListNode.location()));
-        }
-    }
-
-    /**
      * Validates the events parameter type - should be a non-empty record whose every field is
      * a future type. Delegates to {@link WorkflowPluginUtils#isEventsRecordType(TypeSymbol)}.
      */
@@ -1131,7 +1095,8 @@ public class WorkflowValidatorTask implements AnalysisTask<SyntaxNodeAnalysisCon
             if (innerTypeOpt.isEmpty()) {
                 continue;
             }
-            TypeSymbol innerType = innerTypeOpt.get();
+            TypeSymbol innerType = WorkflowPluginUtils.declaredEventType(entry.getValue(), innerTypeOpt.get(),
+                    context.currentPackage(), context.compilation(), semanticModel);
             if (!WorkflowPluginUtils.isSubtypeOfAnydata(innerType, semanticModel)) {
                 String innerName = innerType.signature();
                 DiagnosticInfo info = new DiagnosticInfo(

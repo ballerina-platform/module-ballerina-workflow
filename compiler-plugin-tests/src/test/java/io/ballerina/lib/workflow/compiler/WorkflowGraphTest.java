@@ -334,6 +334,43 @@ public class WorkflowGraphTest {
     }
 
     @Test
+    public void testMultipleWaitIsAnEventWaitOnAllItsEvents() {
+        Map<String, Object> document = descriptorOf("valid_wait_multiple");
+        Map<String, Object> loop = graphOf(document, "waitMultipleInALoop");
+        Map<String, Object> all = nodeAt(loop, "wait#1");
+        Assert.assertEquals(all.get("kind"), "EVENT_WAIT");
+        Assert.assertEquals(all.get("target"), "ops&compliance", "A multiple wait waits for all of its events");
+        Assert.assertEquals(nodeAt(loop, "wait#2").get("target"), "note|override",
+                "and an alternate wait for the first of them");
+        Assert.assertEquals(nodeAt(loop, "wait#3").get("target"), "ops");
+        Assert.assertEquals(nodeAt(graphOf(document, "waitMultipleBracketedAndQuoted"), "wait#1").get("target"),
+                "type&reviewer");
+        Map<String, Object> copies = graphOf(document, "waitOnLocalCopies");
+        Assert.assertEquals(nodeAt(copies, "wait#1").get("target"), "ops&compliance",
+                "A local copy of an event's future waits on that event");
+        Assert.assertEquals(nodeAt(copies, "wait#2").get("target"), "ops");
+        Assert.assertEquals(nodeAt(graphOf(document, "waitOnAnotherModulesEvents"), "wait#1").get("target"),
+                "legal&finance");
+    }
+
+    @Test
+    public void testAMultipleWaitKeepsTheDeclaredEventTypes() {
+        Map<String, Object> document = descriptorOf("valid_wait_multiple");
+        // The multiple wait widens the shared record's fields to T|error; every workflow sharing it publishes T.
+        for (String workflow : List.of("waitBothShared", "waitEitherShared", "waitThroughAHelper",
+                "waitOnLocalCopies")) {
+            for (Object event : (List<?>) workflowOf(document, workflow).get("events")) {
+                String type = String.valueOf(((Map<?, ?>) ((Map<?, ?>) event).get("payload")).get("type"));
+                Assert.assertTrue(type.endsWith("ApprovalDecision"), workflow + " publishes " + type);
+            }
+        }
+        for (Object event : (List<?>) workflowOf(document, "waitOnAnotherModulesEvents").get("events")) {
+            Assert.assertEquals(((Map<?, ?>) ((Map<?, ?>) event).get("payload")).get("type"), "string",
+                    "A record from another module of the package publishes its declared type");
+        }
+    }
+
+    @Test
     public void testHumanTaskSitesAreDescribed() {
         Map<String, Object> graph = graphOf("shipOrder");
         Map<String, Object> task = nodeAt(graph, "restockApproval#1");
@@ -664,6 +701,15 @@ public class WorkflowGraphTest {
 
     private Map<String, Object> graphOf(String workflowName) {
         return graphOf(descriptor, workflowName);
+    }
+
+    private static Map<?, ?> workflowOf(Map<String, Object> document, String workflowName) {
+        for (Object workflow : (List<?>) document.get("workflows")) {
+            if (workflowName.equals(((Map<?, ?>) workflow).get("name"))) {
+                return (Map<?, ?>) workflow;
+            }
+        }
+        throw new AssertionError("No workflow '" + workflowName + "' in the descriptor");
     }
 
     private static Map<String, Object> graphOf(Map<String, Object> document, String workflowName) {

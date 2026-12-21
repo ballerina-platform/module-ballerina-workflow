@@ -20,6 +20,7 @@ package io.ballerina.lib.workflow.context;
 
 import io.ballerina.lib.workflow.utils.TypesUtil;
 import io.ballerina.runtime.api.types.Type;
+import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.internal.scheduling.Scheduler;
 import io.ballerina.runtime.internal.scheduling.Strand;
 import io.ballerina.runtime.internal.values.FutureValue;
@@ -34,6 +35,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 /**
  * A FutureValue implementation for Temporal workflow signals.
@@ -72,6 +75,8 @@ import java.util.concurrent.TimeoutException;
  *   <li><b>Sequential wait</b> ({@code wait f1; wait f2;}) — each handled independently.</li>
  * </ul>
  *
+ * <p>Newer runs take one delivery per wait instead, through {@link EventWaitGroup}.
+ *
  * @since 0.1.0
  */
 public class TemporalFutureValue extends FutureValue {
@@ -82,6 +87,9 @@ public class TemporalFutureValue extends FutureValue {
      * The Temporal promise that receives signal data.
      */
     private final CompletablePromise<SignalAwaitWrapper.SignalData> promise;
+
+    // Set when each wait takes the next delivery; null for the one-shot behaviour of older runs.
+    private final EventWaitGroup waits;
 
     /**
      * The signal name this future is waiting for.
@@ -114,6 +122,7 @@ public class TemporalFutureValue extends FutureValue {
                                Type constraintType, Scheduler scheduler) {
         super(createStrand(scheduler, signalName), constraintType);
         this.promise = promise;
+        this.waits = null;
         this.signalName = signalName;
         this.constraintType = constraintType;
         // Default group: just this future (single-event workflows)
@@ -122,6 +131,54 @@ public class TemporalFutureValue extends FutureValue {
         // Replace first: an already-completed promise runs the callback inline, into whichever future is installed.
         replaceCompletableFuture();
         setupPromiseCallback();
+    }
+
+    // A future whose every wait takes the next delivery of its event.
+    public TemporalFutureValue(String signalName, Type constraintType, Scheduler scheduler, EventWaitGroup waits) {
+        super(createStrand(scheduler, signalName), constraintType);
+        this.promise = null;
+        this.waits = waits;
+        this.signalName = signalName;
+        this.constraintType = constraintType;
+        this.siblingGroup = new ArrayList<>(Collections.singletonList(this));
+        replaceCompletableFuture();
+    }
+
+    String signalName() {
+        return signalName;
+    }
+
+    // A wait took the last delivery, so the next wait needs a fresh completableFuture.
+    public void rearmIfTaken() {
+        if (waits != null && completableFuture.isDone()) {
+            replaceCompletableFuture();
+        }
+    }
+
+    // A delivery is queued, so ctx->await counts this future as ready.
+    public boolean hasDelivery() {
+        return waits != null && waits.hasDelivery(this);
+    }
+
+    public void takeDelivery() {
+        if (waits != null) {
+            waits.takeIfDelivered(this);
+        }
+    }
+
+    boolean tookErrorValue() {
+        return completableFuture.isDone() && !completableFuture.isCompletedExceptionally()
+                && completableFuture.getNow(null) instanceof BError;
+    }
+
+    void complete(SignalAwaitWrapper.SignalData signalData) {
+        try {
+            Object ballerinaData = TypesUtil.convertJavaToBallerinaType(signalData.data());
+            this.completableFuture.complete(TypesUtil.cloneWithType(ballerinaData, constraintType));
+        } catch (Exception e) {
+            LOGGER.error("[TemporalFutureValue] Error processing signal '{}': {}", signalName, e.getMessage(), e);
+            this.completableFuture.completeExceptionally(e);
+        }
     }
 
     private static Strand createStrand(Scheduler scheduler, String signalName) {
@@ -149,7 +206,8 @@ public class TemporalFutureValue extends FutureValue {
      */
     private void replaceCompletableFuture() {
         try {
-            TemporalCompletableFuture temporalCF = new TemporalCompletableFuture(signalName);
+            TemporalCompletableFuture temporalCF =
+                    new TemporalCompletableFuture(signalName, waits != null ? this : null);
             java.lang.reflect.Field cfField = FutureValue.class.getDeclaredField("completableFuture");
             cfField.setAccessible(true);
             // Reflection, not sun.misc.Unsafe, which JDK 24+ warns about; FutureValue takes no future of its own.
@@ -193,6 +251,13 @@ public class TemporalFutureValue extends FutureValue {
 
     @Override
     public Object get() {
+        if (waits != null) {
+            try {
+                return this.completableFuture.get();
+            } catch (Exception e) {
+                throw new IllegalStateException("Error getting signal value for '" + signalName + "'", e);
+            }
+        }
         try {
             ensureAnySiblingReady();
             ensureThisReady();
@@ -219,6 +284,12 @@ public class TemporalFutureValue extends FutureValue {
      */
     @Override
     public boolean getAndSetWaited() {
+        if (waits != null) {
+            // A wait starts: re-arm if the last delivery was taken, and join this wait's group.
+            rearmIfTaken();
+            waits.arm(this);
+            return false;
+        }
         ensureAnySiblingReady();
         return false;
     }
@@ -295,13 +366,42 @@ public class TemporalFutureValue extends FutureValue {
     static final class TemporalCompletableFuture extends CompletableFuture<Object> {
 
         private final String signalName;
+        // The repeatable future this backs, whose reads take deliveries; null for the one-shot behaviour.
+        private final TemporalFutureValue owner;
 
-        TemporalCompletableFuture(String signalName) {
+        TemporalCompletableFuture(String signalName, TemporalFutureValue owner) {
             this.signalName = signalName;
+            this.owner = owner;
+        }
+
+        // A single wait reads its future with get()
+        private void takeOne() {
+            if (owner != null && !isDone()) {
+                owner.waits.takeOne(owner);
+            }
+        }
+
+        // An alternate wait registers whenComplete on each future once all are armed.
+        @Override
+        public CompletableFuture<Object> whenComplete(BiConsumer<? super Object, ? super Throwable> action) {
+            if (owner != null) {
+                owner.waits.takeFirst();
+            }
+            return super.whenComplete(action);
+        }
+
+        // A multiple wait registers exceptionally on each future once all are armed.
+        @Override
+        public CompletableFuture<Object> exceptionally(Function<Throwable, ?> fn) {
+            if (owner != null) {
+                owner.waits.takeAll();
+            }
+            return super.exceptionally(fn);
         }
 
         @Override
         public Object get() throws InterruptedException, ExecutionException {
+            takeOne();
             if (!isDone()) {
                 WaitingEventsTracker.beginWait(signalName);
                 try {
@@ -316,6 +416,7 @@ public class TemporalFutureValue extends FutureValue {
         @Override
         public Object get(long timeout, TimeUnit unit)
                 throws InterruptedException, ExecutionException, TimeoutException {
+            takeOne();
             if (!isDone()) {
                 Workflow.await(this::isDone);
             }
@@ -324,6 +425,7 @@ public class TemporalFutureValue extends FutureValue {
 
         @Override
         public Object join() {
+            takeOne();
             if (!isDone()) {
                 Workflow.await(this::isDone);
             }

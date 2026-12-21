@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A workflow can wait on the same data more than once, for example in a `while` or `foreach` loop that goes back
+  to an earlier step. Each `wait` takes the next delivery of its data, in arrival order, and data sent before the
+  workflow reaches the wait is kept until a wait takes it. `wait f1|f2` takes the delivery that arrived first and
+  leaves the other for a later wait, `wait {a: f1, b: f2}` takes one of each, and `ctx->await` takes deliveries
+  only when the wait is satisfied.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+- A workflow can use a multiple wait, `wait {a: events.a, b: events.b}`, on its events. The compiler no longer
+  reports `WORKFLOW_115` for it.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+
+### Changed
+
+- A second `wait` on the same data now waits for a new delivery. Before, it returned the first value at once, and
+  later deliveries of that data were dropped. Runs started on an earlier version keep that behaviour, so they
+  replay unchanged.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+
+### Fixed
+
+- `wait f1|f2` after another event of the run had arrived, and `wait {a: f1, b: f2}` on events that arrive at
+  different times, no longer block the workflow thread. Before, the engine reported a potential deadlock and
+  retried the workflow task after its timeout, so each such wait took at least ten seconds longer.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+- `ctx->await` with the same event listed twice, such as `ctx->await([events.a, events.a])`, now waits for that
+  event. Before, the default `minCount`, the list's length, counted the event twice and the call returned an
+  `Invalid minCount` error.
+  ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+
 ## [1.0.5] - 2026-12-11
 
 ### Added

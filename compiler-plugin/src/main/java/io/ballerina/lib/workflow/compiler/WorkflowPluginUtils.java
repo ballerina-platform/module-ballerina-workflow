@@ -28,26 +28,45 @@ import io.ballerina.compiler.api.symbols.ParameterKind;
 import io.ballerina.compiler.api.symbols.ParameterSymbol;
 import io.ballerina.compiler.api.symbols.Qualifiable;
 import io.ballerina.compiler.api.symbols.Qualifier;
+import io.ballerina.compiler.api.symbols.RecordFieldSymbol;
 import io.ballerina.compiler.api.symbols.RecordTypeSymbol;
 import io.ballerina.compiler.api.symbols.Symbol;
 import io.ballerina.compiler.api.symbols.SymbolKind;
+import io.ballerina.compiler.api.symbols.TypeDefinitionSymbol;
 import io.ballerina.compiler.api.symbols.TypeDescKind;
 import io.ballerina.compiler.api.symbols.TypeReferenceTypeSymbol;
 import io.ballerina.compiler.api.symbols.TypeSymbol;
+import io.ballerina.compiler.api.symbols.UnionTypeSymbol;
 import io.ballerina.compiler.api.symbols.VariableSymbol;
 import io.ballerina.compiler.api.values.ConstantValue;
 import io.ballerina.compiler.syntax.tree.AnnotationNode;
 import io.ballerina.compiler.syntax.tree.ExpressionNode;
 import io.ballerina.compiler.syntax.tree.FunctionArgumentNode;
 import io.ballerina.compiler.syntax.tree.FunctionDefinitionNode;
+import io.ballerina.compiler.syntax.tree.IntersectionTypeDescriptorNode;
 import io.ballerina.compiler.syntax.tree.MetadataNode;
+import io.ballerina.compiler.syntax.tree.ModulePartNode;
 import io.ballerina.compiler.syntax.tree.Node;
 import io.ballerina.compiler.syntax.tree.NodeList;
+import io.ballerina.compiler.syntax.tree.OptionalTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.ParameterizedTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.ParenthesisedTypeDescriptorNode;
+import io.ballerina.compiler.syntax.tree.QualifiedNameReferenceNode;
+import io.ballerina.compiler.syntax.tree.RecordFieldNode;
 import io.ballerina.compiler.syntax.tree.RemoteMethodCallActionNode;
 import io.ballerina.compiler.syntax.tree.SeparatedNodeList;
+import io.ballerina.compiler.syntax.tree.SimpleNameReferenceNode;
 import io.ballerina.compiler.syntax.tree.SyntaxKind;
+import io.ballerina.compiler.syntax.tree.TypeDefinitionNode;
+import io.ballerina.compiler.syntax.tree.UnionTypeDescriptorNode;
+import io.ballerina.projects.Document;
+import io.ballerina.projects.DocumentId;
+import io.ballerina.projects.Module;
+import io.ballerina.projects.Package;
+import io.ballerina.projects.PackageCompilation;
 import io.ballerina.tools.diagnostics.Location;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,6 +77,9 @@ import java.util.Optional;
  * @since 0.1.0
  */
 public final class WorkflowPluginUtils {
+
+    // How many type definitions an event's future type is followed through, as in `type A B; type B future<T>;`.
+    private static final int MAX_TYPE_DEFINITION_HOPS = 8;
 
     private WorkflowPluginUtils() {
         // Private constructor to prevent instantiation
@@ -308,6 +330,144 @@ public final class WorkflowPluginUtils {
             return ((TypeReferenceTypeSymbol) typeSymbol).typeDescriptor();
         }
         return typeSymbol;
+    }
+
+    // The T an event was declared with. A multiple wait widens the future's T to T|error in place on the record
+    // field's own type, so every function using that record sees the widened type, wherever the wait is. The
+    // field's source decides: error is dropped unless the source declares it. Without the source, as for a
+    // record from another package, the type is kept as it is.
+    public static TypeSymbol declaredEventType(RecordFieldSymbol field, TypeSymbol innerType, Package currentPackage,
+                                               PackageCompilation compilation, SemanticModel semanticModel) {
+        boolean declaresError = declaresErrorPayload(field, currentPackage, compilation).orElse(true);
+        return declaresError ? innerType : eventPayloadType(innerType, semanticModel);
+    }
+
+    private static Optional<Boolean> declaresErrorPayload(RecordFieldSymbol field, Package currentPackage,
+                                                          PackageCompilation compilation) {
+        return sourceOf(field, currentPackage, compilation)
+                .flatMap(source -> enclosing(source.node(), RecordFieldNode.class)
+                        .flatMap(recordField -> futureMentionsError(recordField.typeName(), source.semanticModel(),
+                                currentPackage, compilation, 0)));
+    }
+
+    // A future type, written out or through a type definition such as `type Note future<string|error>;`.
+    private static Optional<Boolean> futureMentionsError(Node typeNode, SemanticModel semanticModel,
+                                                         Package currentPackage, PackageCompilation compilation,
+                                                         int depth) {
+        if (depth > MAX_TYPE_DEFINITION_HOPS) {
+            return Optional.empty();
+        }
+        if (typeNode instanceof ParameterizedTypeDescriptorNode future
+                && future.kind() == SyntaxKind.FUTURE_TYPE_DESC) {
+            return future.typeParamNode().map(param -> mentionsError(param.typeNode(), semanticModel));
+        }
+        if (typeNode instanceof SimpleNameReferenceNode || typeNode instanceof QualifiedNameReferenceNode) {
+            return semanticModel.symbol(typeNode)
+                    .filter(TypeDefinitionSymbol.class::isInstance)
+                    .flatMap(definition -> sourceOf(definition, currentPackage, compilation))
+                    .flatMap(source -> enclosing(source.node(), TypeDefinitionNode.class)
+                            .flatMap(definition -> futureMentionsError(definition.typeDescriptor(),
+                                    source.semanticModel(), currentPackage, compilation, depth + 1)));
+        }
+        return Optional.empty();
+    }
+
+    private record SourceNode(Node node, SemanticModel semanticModel) {
+    }
+
+    // The syntax node a symbol declared in this package was read from, with its module's semantic model.
+    private static Optional<SourceNode> sourceOf(Symbol symbol, Package currentPackage,
+                                                 PackageCompilation compilation) {
+        Optional<Location> location = symbol.getLocation();
+        Optional<ModuleSymbol> owner = symbol.getModule();
+        if (location.isEmpty() || owner.isEmpty() || currentPackage == null || compilation == null
+                || !owner.get().id().orgName().equals(currentPackage.packageOrg().value())
+                || !owner.get().id().packageName().equals(currentPackage.packageName().value())) {
+            return Optional.empty();
+        }
+        String fileName = location.get().lineRange().fileName();
+        for (Module module : currentPackage.modules()) {
+            if (!module.moduleName().toString().equals(owner.get().id().moduleName())) {
+                continue;
+            }
+            List<DocumentId> documentIds = new ArrayList<>(module.documentIds());
+            documentIds.addAll(module.testDocumentIds());
+            for (DocumentId documentId : documentIds) {
+                Document document = module.document(documentId);
+                if (document.name().equals(fileName)) {
+                    ModulePartNode root = document.syntaxTree().rootNode();
+                    return Optional.of(new SourceNode(root.findNode(location.get().textRange()),
+                            compilation.getSemanticModel(module.moduleId())));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static <T extends Node> Optional<T> enclosing(Node node, Class<T> kind) {
+        for (Node current = node; current != null; current = current.parent()) {
+            if (kind.isInstance(current)) {
+                return Optional.of(kind.cast(current));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean mentionsError(Node typeNode, SemanticModel semanticModel) {
+        if (typeNode.kind() == SyntaxKind.ERROR_TYPE_DESC) {
+            return true;
+        }
+        if (typeNode instanceof UnionTypeDescriptorNode union) {
+            return mentionsError(union.leftTypeDesc(), semanticModel)
+                    || mentionsError(union.rightTypeDesc(), semanticModel);
+        }
+        if (typeNode instanceof IntersectionTypeDescriptorNode intersection) {
+            return mentionsError(intersection.leftTypeDesc(), semanticModel)
+                    || mentionsError(intersection.rightTypeDesc(), semanticModel);
+        }
+        if (typeNode instanceof ParenthesisedTypeDescriptorNode parenthesised) {
+            return mentionsError(parenthesised.typedesc(), semanticModel);
+        }
+        if (typeNode instanceof OptionalTypeDescriptorNode optional) {
+            return mentionsError(optional.typeDescriptor(), semanticModel);
+        }
+        if (typeNode instanceof SimpleNameReferenceNode || typeNode instanceof QualifiedNameReferenceNode) {
+            // A named type is its own type, so the widening of the future's T does not reach it.
+            Optional<Symbol> symbol = semanticModel.symbol(typeNode);
+            TypeSymbol named = symbol.filter(TypeDefinitionSymbol.class::isInstance)
+                    .map(s -> ((TypeDefinitionSymbol) s).typeDescriptor())
+                    .orElse(symbol.filter(TypeSymbol.class::isInstance).map(TypeSymbol.class::cast).orElse(null));
+            return named != null && hasErrorMember(named);
+        }
+        return false;
+    }
+
+    private static boolean hasErrorMember(TypeSymbol typeSymbol) {
+        TypeSymbol resolved = resolveTypeReference(typeSymbol);
+        if (resolved.typeKind() == TypeDescKind.ERROR) {
+            return true;
+        }
+        return resolved instanceof UnionTypeSymbol union
+                && union.memberTypeDescriptors().stream().anyMatch(WorkflowPluginUtils::hasErrorMember);
+    }
+
+    // Drops error from an event's T|error; declaredEventType decides when that gives back the declared T.
+    public static TypeSymbol eventPayloadType(TypeSymbol innerType, SemanticModel semanticModel) {
+        TypeSymbol resolved = resolveTypeReference(innerType);
+        if (resolved.typeKind() != TypeDescKind.UNION) {
+            return innerType;
+        }
+        List<TypeSymbol> members = ((UnionTypeSymbol) resolved).memberTypeDescriptors();
+        List<TypeSymbol> payload = members.stream()
+                .filter(member -> resolveTypeReference(member).typeKind() != TypeDescKind.ERROR)
+                .toList();
+        if (payload.isEmpty() || payload.size() == members.size()) {
+            return innerType;
+        }
+        if (payload.size() == 1) {
+            return payload.get(0);
+        }
+        return semanticModel.types().builder().UNION_TYPE.withMemberTypes(payload.toArray(new TypeSymbol[0])).build();
     }
 
     /**

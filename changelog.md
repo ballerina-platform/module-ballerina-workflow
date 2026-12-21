@@ -35,6 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   event. Before, the default `minCount`, the list's length, counted the event twice and the call returned an
   `Invalid minCount` error.
   ([#10112](https://github.com/ballerina-platform/ballerina-library/issues/10112))
+- A `RetryBeforeReview` retry policy on a durable agent's activity now retries automatically before it raises
+  the review, as it does on a workflow's own activity call. Before, the first failure raised the review.
+  ([#10036](https://github.com/ballerina-platform/ballerina-library/issues/10036))
 
 ## [1.0.5] - 2026-12-11
 

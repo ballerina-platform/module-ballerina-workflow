@@ -62,7 +62,7 @@ public const NoApproval = ();
 # Automatic retry configuration. When the activity fails, it is automatically
 # retried according to the configured backoff policy.
 #
-# + maxRetries - Maximum retry attempts (default: 3)
+# + maxRetries - Maximum retry attempts (default: 3); a negative value is read as 0
 # + retryDelay - Initial delay in seconds before the first retry (default: 1.0)
 # + retryBackoff - Multiplier applied to delay after each retry (default: 2.0)
 # + maxRetryDelay - Cap on the delay between retries, in seconds

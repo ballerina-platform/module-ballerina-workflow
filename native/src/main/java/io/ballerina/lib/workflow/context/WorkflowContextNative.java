@@ -705,11 +705,11 @@ public final class WorkflowContextNative {
 
         // maxRetries → maximumAttempts (maxRetries=0 means 1 total attempt, no retries)
         Object maxRetriesVal = autoRetryMap.get(StringUtils.fromString(MAX_RETRIES_FIELD));
-        int maxRetries = 3; // AutoRetry default
+        long maxRetries = 3; // AutoRetry default
         if (maxRetriesVal instanceof Long longVal) {
-            maxRetries = Math.toIntExact(longVal);
+            maxRetries = longVal;
         }
-        builder.setMaximumAttempts(maxRetries + 1);
+        builder.setMaximumAttempts(maximumAttemptsOf(maxRetries));
 
         // retryDelay → initialInterval (decimal seconds)
         Object retryDelayVal = autoRetryMap.get(StringUtils.fromString("retryDelay"));
@@ -739,6 +739,11 @@ public final class WorkflowContextNative {
         }
 
         return builder.build();
+    }
+
+    // The engine reads 0 attempts as unlimited, so a negative count runs once: retries end and a review can follow.
+    static int maximumAttemptsOf(long maxRetries) {
+        return maxRetries >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) Math.max(maxRetries, 0) + 1;
     }
 
     /**

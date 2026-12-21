@@ -1861,7 +1861,8 @@ public final class AgentContextNative {
         WorkflowContextNative.ReviewDeclaration reviewPolicy =
                 WorkflowContextNative.readHumanReview(retryPolicy);
         boolean manualRetry = reviewPolicy != null;
-        boolean autoRetry = reviewPolicy == null && retryPolicy instanceof BMap;
+        // AutoRetry and RetryBeforeReview both retry first, as on a workflow's own callActivity.
+        boolean autoRetry = WorkflowContextNative.retriesBeforeReview(retryPolicy);
 
         // The built-in model activities recover automatically: they are framework machinery,
         // not user tools, so no declaration site exists where an author could attach a policy.

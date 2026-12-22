@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 org = "ballerina"
 name = "ai"
-version = "1.18.0"
+version = "1.19.0"
 dependencies = [
 	{org = "ballerina", name = "a2a"},
 	{org = "ballerina", name = "cache"},
@@ -53,6 +53,7 @@ dependencies = [
 	{org = "ballerina", name = "mcp"},
 	{org = "ballerina", name = "mime"},
 	{org = "ballerina", name = "observe"},
+	{org = "ballerina", name = "os"},
 	{org = "ballerina", name = "random"},
 	{org = "ballerina", name = "time"},
 	{org = "ballerina", name = "url"},
@@ -472,7 +473,7 @@ modules = [
 [[package]]
 org = "ballerina"
 name = "time"
-version = "2.8.4"
+version = "2.9.0"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"}
 ]
@@ -483,7 +484,7 @@ modules = [
 [[package]]
 org = "ballerina"
 name = "url"
-version = "2.6.5"
+version = "2.6.6"
 dependencies = [
 	{org = "ballerina", name = "jballerina.java"}
 ]

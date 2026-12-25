@@ -115,12 +115,10 @@ configurable decimal corsMaxAge = 84900;
 # from `[[ballerina.auth.users]]` in Config.toml. Defaults to `true` so enabling the management
 # API without auth is caught at startup rather than silently exposing an endpoint.
 #
-# Basic auth and API keys authenticate a trusted service, such as a gateway or a backend, that
-# calls the API on behalf of end users. The caller's user ID and roles come from the `x-user-id`
-# and `x-user-roles` headers that service sends; basic auth uses the username when `x-user-id`
-# is absent. Give these credentials only to services you trust to set those headers, not to
-# individual users. To take identity from a per-user credential, use `enableJwtAuth`, or
-# `enableOAuth` with JWT access tokens (an opaque token carries no user ID or roles).
+# The caller's user ID is the authenticated username, with no roles. When a trusted service,
+# such as a gateway, authenticates with basic auth and forwards the end user's identity in the
+# `x-user-id` and `x-user-roles` headers, set `trustForwardedIdentity = true` to read them.
+# To give each user their own roles, use `enableJwtAuth`, or `enableOAuth` with JWT access tokens.
 configurable boolean enableBasicAuth = true;
 
 # Enables JWT Bearer token authentication (`Authorization: Bearer <token>` by default).
@@ -166,8 +164,8 @@ configurable string oauth2IntrospectionUrl = "";
 
 # Enables API key authentication via a custom request header.
 # When `true`, `apiKeyValue` must be non-empty or the program panics at startup.
-# Like basic auth, an API key authenticates a trusted service, and the caller's identity comes
-# from the `x-user-id` and `x-user-roles` headers it sends (see `enableBasicAuth`).
+# An API key carries no user: the caller has no user ID or roles unless
+# `trustForwardedIdentity = true`, which reads them from the `x-user-id` and `x-user-roles` headers.
 configurable boolean enableApiKey = false;
 
 # Name of the HTTP header that carries the API key.
@@ -249,6 +247,17 @@ isolated function describeManagementAuth() returns string {
     return string:'join(", ", ...schemes);
 }
 
+# Describes where the caller's user ID and roles come from, for the startup log line.
+#
+# + return - The identity source under the configured schemes
+isolated function describeIdentitySource() returns string {
+    boolean authEnabled = enableJwtAuth || enableOAuth || enableBasicAuth || enableApiKey;
+    if trustForwardedIdentity || !authEnabled {
+        return "x-user-id and x-user-roles headers";
+    }
+    return "verified credential only";
+}
+
 # Builds the `http:ListenerConfiguration` from the configurable variables.
 # Wires TLS only — CORS is configured at service level via `@http:ServiceConfig`.
 # + return - Listener configuration with TLS wired when `enableTls` is true.
@@ -303,7 +312,7 @@ function startManagementListener() returns error? {
     // workflow integration running once `main` returns.
     log:printInfo(string `Workflow management REST API enabled on ` +
             string `${enableTls ? "https" : "http"}://localhost:${port}/workflow` +
-            string ` (auth: ${describeManagementAuth()})`);
+            string ` (auth: ${describeManagementAuth()}; caller identity: ${describeIdentitySource()})`);
     if basicAuthUsersMissing {
         log:printWarn("Workflow management REST API: basic auth is enabled but no users are configured, " +
                 "so every request is refused with 401. " + BASIC_AUTH_USERS_HINT);

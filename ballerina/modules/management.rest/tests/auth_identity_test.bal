@@ -287,19 +287,64 @@ function testBasicAuthMalformedCredentialsIgnored() {
 // ── Bearer header edge cases ─────────────────────────────────────────────────────
 
 @test:Config {groups: ["unit", "auth"]}
-function testMissingOrEmptyBearerTokenUsesForwardedIdentity() {
-    // No token to extract from: the forwarded identity stands (the listener's
-    // declarative auth is what rejects an unauthenticated request).
+function testMissingOrEmptyBearerTokenIgnoresForwardedIdentity() {
+    // No token to extract from, and the deployment does not trust forwarded identity: no
+    // identity at all (the listener's declarative auth is what rejects an unauthenticated request).
     http:Request bare = new;
     bare.setHeader("x-user-id", "gateway-user");
     CallerIdentity|http:Forbidden identity = resolveCallerIdentity(bare, "workflows", tokenMode);
-    test:assertEquals(identity, <CallerIdentity>{userId: "gateway-user", roles: []});
+    test:assertEquals(identity, <CallerIdentity>{userId: (), roles: []});
 
     // "Bearer" with an empty token behaves the same.
     http:Request empty = bearerRequest("");
     empty.setHeader("x-user-id", "gateway-user");
     identity = resolveCallerIdentity(empty, "workflows", tokenMode);
+    test:assertEquals(identity, <CallerIdentity>{userId: (), roles: []});
+
+    // A trusting deployment takes the forwarded identity.
+    CallerIdentityConfig trustingTokenMode = withTrustForwardedIdentity(tokenMode, true);
+    identity = resolveCallerIdentity(bare, "workflows", trustingTokenMode);
     test:assertEquals(identity, <CallerIdentity>{userId: "gateway-user", roles: []});
+}
+
+// An API key identifies no user, so its request has no identity unless forwarded identity is trusted.
+@test:Config {groups: ["unit", "auth"]}
+function testApiKeyIdentityFollowsTrustForwardedIdentity() {
+    CallerIdentityConfig apiKeyOnly = {
+        basicAuthEnabled: false,
+        tokenAuthEnabled: false,
+        trustForwardedIdentity: false,
+        enforceScopes: false,
+        userIdClaim: "sub",
+        rolesClaim: "roles",
+        apiKeyEnabled: true
+    };
+    http:Request req = new;
+    req.setHeader("x-api-key", "test-api-key");
+    req.setHeader(USER_ID_HEADER, "gateway-user");
+    req.setHeader(USER_ROLES_HEADER, "approver");
+    test:assertEquals(resolveCallerIdentity(req, "workflows", apiKeyOnly),
+        <CallerIdentity>{userId: (), roles: []});
+    test:assertEquals(resolveCallerIdentity(req, "workflows", withTrustForwardedIdentity(apiKeyOnly, true)),
+        <CallerIdentity>{userId: "gateway-user", roles: ["approver"]});
+}
+
+// With no authentication scheme there is no credential to take an identity from, so the headers stand.
+@test:Config {groups: ["unit", "auth"]}
+function testNoAuthSchemeUsesForwardedIdentity() {
+    CallerIdentityConfig noAuth = {
+        basicAuthEnabled: false,
+        tokenAuthEnabled: false,
+        trustForwardedIdentity: false,
+        enforceScopes: false,
+        userIdClaim: "sub",
+        rolesClaim: "roles"
+    };
+    http:Request req = new;
+    req.setHeader(USER_ID_HEADER, "dev-user");
+    req.setHeader(USER_ROLES_HEADER, "approver");
+    test:assertEquals(resolveCallerIdentity(req, "workflows", noAuth),
+        <CallerIdentity>{userId: "dev-user", roles: ["approver"]});
 }
 
 // ── Bearer header parsing ────────────────────────────────────────────────────────
@@ -340,4 +385,11 @@ function testCallerIdentityContextRoundTrip() {
 
     http:RequestContext bare = new;
     test:assertEquals(callerIdentityOf(bare), <CallerIdentity>{userId: (), roles: []});
+}
+
+// A copy of the configuration with `trustForwardedIdentity` set.
+isolated function withTrustForwardedIdentity(CallerIdentityConfig cfg, boolean trust) returns CallerIdentityConfig {
+    CallerIdentityConfig copy = {...cfg};
+    copy.trustForwardedIdentity = trust;
+    return copy;
 }

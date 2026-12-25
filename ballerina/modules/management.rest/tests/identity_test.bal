@@ -99,24 +99,33 @@ function testBasicAuthUserDefaulting() {
             resolveCallerIdentity(req, "workflows", defaultIdentityConfig());
     test:assertEquals(identity, <CallerIdentity>{userId: "ops", roles: [], identitySource: "verified"});
 
-    // A forwarded x-user-id is never overridden by the basic-auth default.
+    // Without trustForwardedIdentity the identity headers are ignored: the username stands, with no roles.
     http:Request explicit = new;
     explicit.setHeader("Authorization", "Basic b3BzOnMzY3JldCE=");
     explicit.setHeader("x-user-id", "audit-user");
+    explicit.setHeader("x-user-roles", "admin");
     CallerIdentity|http:Forbidden explicitIdentity =
-            resolveCallerIdentity(explicit, "workflows", defaultIdentityConfig());
-    test:assertEquals(explicitIdentity, <CallerIdentity>{userId: "audit-user", roles: []});
+            resolveCallerIdentity(explicit, "workflows", withTrustForwardedIdentity(defaultIdentityConfig(), false));
+    test:assertEquals(explicitIdentity, <CallerIdentity>{userId: "ops", roles: [], identitySource: "verified"});
+
+    // With it, a forwarded x-user-id is never overridden by the basic-auth default.
+    explicitIdentity = resolveCallerIdentity(explicit, "workflows",
+            withTrustForwardedIdentity(defaultIdentityConfig(), true));
+    test:assertEquals(explicitIdentity, <CallerIdentity>{userId: "audit-user", roles: ["admin"]});
 }
 
 @test:Config {groups: ["unit"]}
-function testNoTokenModeUsesForwardedIdentity() {
-    // JWT/OAuth2 are disabled in the test configuration, so bearer requests resolve
-    // to whatever identity headers the (trusted) gateway forwarded.
+function testUntrustedConfigIgnoresForwardedIdentity() {
+    // Basic auth is enabled in the test configuration, so a request's own identity headers
+    // are read only when the deployment trusts its caller to set them.
     http:Request req = new;
     req.setHeader("Authorization", "Bearer some-opaque-token");
     req.setHeader("x-user-id", "gateway-user");
     req.setHeader("x-user-roles", "approver");
     CallerIdentity|http:Forbidden identity =
-            resolveCallerIdentity(req, "workflows", defaultIdentityConfig());
+            resolveCallerIdentity(req, "workflows", withTrustForwardedIdentity(defaultIdentityConfig(), false));
+    test:assertEquals(identity, <CallerIdentity>{userId: (), roles: []});
+
+    identity = resolveCallerIdentity(req, "workflows", withTrustForwardedIdentity(defaultIdentityConfig(), true));
     test:assertEquals(identity, <CallerIdentity>{userId: "gateway-user", roles: ["approver"]});
 }

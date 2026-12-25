@@ -9,6 +9,8 @@ scopes = ["ops"]
 [ballerina.workflow.management.rest]
 # The API is served on import by default; these tests start and stop the listener themselves.
 enableManagementApi = false
+# The route tests call the API as a trusted gateway that forwards the caller's roles.
+trustForwardedIdentity = true
 testJwtSecret = "gateway-test-secret-0123456789"
 forgedJwtSecret = "somebody-elses-secret-0123456789"
 testApiKey = "test-api-key"

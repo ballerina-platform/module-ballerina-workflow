@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The management API applies `trustForwardedIdentity` to basic auth and API keys, not only to bearer tokens.
+  With the default `false`, a request authenticated by basic auth gets the username as its user ID and no roles,
+  and one authenticated by an API key gets no user ID or roles; the `x-user-id` and `x-user-roles` headers are
+  read only when `trustForwardedIdentity = true` or no authentication scheme is enabled. **Migration:** a gateway
+  or backend that forwards the end user's identity in those headers over basic auth or an API key now needs
+  `trustForwardedIdentity = true`. The startup log line names where the caller's identity comes from.
+  ([#10119](https://github.com/ballerina-platform/ballerina-library/issues/10119))
+
 ### Added
 
 - A workflow can wait on the same data more than once, for example in a `while` or `foreach` loop that goes back

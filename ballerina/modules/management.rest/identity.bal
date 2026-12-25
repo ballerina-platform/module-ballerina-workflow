@@ -27,15 +27,15 @@ import ballerina/workflow.management;
 // resources read the typed value from the context — the request itself is never
 // mutated. Where the identity comes from depends on the auth scheme:
 //
-//   API key / basic auth  → trusted-gateway mode: the x-user-id / x-user-roles
-//                           headers are read as forwarded identity (basic auth
-//                           additionally defaults the user ID to the
-//                           authenticated username).
+//   API key / basic auth  → the user ID is the authenticated basic-auth username
+//                           (none for an API key) and there are no roles.
 //   JWT / OAuth2 (JWT     → token mode: identity is extracted from the token's
-//   access tokens)          claims and REPLACES any forwarded headers, so a
-//                           client cannot spoof another identity alongside a
-//                           valid token. `trustForwardedIdentity = true` restores
-//                           header precedence for gateway-behind-OAuth topologies.
+//   access tokens)          claims.
+//   no scheme enabled     → the x-user-id / x-user-roles headers (local development).
+//
+// `trustForwardedIdentity = true` reads the x-user-* headers under every scheme, ahead of
+// token claims and the basic-auth username, for topologies where a trusted gateway
+// authenticates the user and forwards their identity.
 //
 // The gateway validates every credential before the identity is resolved, so a token's
 // claims are only ever read from a token that was verified.
@@ -52,10 +52,13 @@ configurable string userIdClaim = "sub";
 # Entra ID. The claim value may be an array of strings or a comma-separated string.
 configurable string rolesClaim = "roles";
 
-# When `true`, `x-user-id` / `x-user-roles` headers sent by the client take
-# precedence over token claims — for topologies where a trusted gateway
-# terminates OAuth and forwards identity headers. Leave `false` (the default)
-# so a valid token's claims always win and headers cannot spoof identity.
+# When `true`, the `x-user-id` / `x-user-roles` headers sent by the client give the
+# caller's identity under every authentication scheme, ahead of token claims and the
+# basic-auth username. Set it when a trusted gateway authenticates the user and forwards
+# their identity in those headers. Leave `false` (the default) so the identity comes only
+# from the verified credential: claims for a JWT (none for an opaque OAuth2 token), the
+# username for basic auth, and none for an API key. With no scheme enabled, the headers are
+# always read.
 configurable boolean trustForwardedIdentity = false;
 
 # Enforces OAuth scopes per operation class in token mode. Requires JWT or
@@ -105,10 +108,12 @@ const string CALLER_IDENTITY_CTX_KEY = "workflowCallerIdentity";
 #                      credentials were validated by the gateway before this runs
 # + tokenAuthEnabled - Whether a bearer token in `Authorization` is validated by the
 #                      gateway (JWT on the standard header, or OAuth2)
-# + trustForwardedIdentity - Whether forwarded x-user-* headers beat token claims
+# + trustForwardedIdentity - Whether forwarded x-user-* headers give the identity under
+#                            every scheme
 # + enforceScopes - Whether OAuth scopes gate operation classes
 # + userIdClaim - Claim (dotted path) holding the user ID
 # + rolesClaim - Claim (dotted path) holding the roles
+# + apiKeyEnabled - Whether API key auth is enabled
 type CallerIdentityConfig record {|
     boolean basicAuthEnabled;
     boolean tokenAuthEnabled;
@@ -116,6 +121,7 @@ type CallerIdentityConfig record {|
     boolean enforceScopes;
     string userIdClaim;
     string rolesClaim;
+    boolean apiKeyEnabled = false;
 |};
 
 # The identity-resolution configuration built from the module's configurables.
@@ -126,7 +132,8 @@ isolated function defaultIdentityConfig() returns CallerIdentityConfig => {
     trustForwardedIdentity,
     enforceScopes,
     userIdClaim,
-    rolesClaim
+    rolesClaim,
+    apiKeyEnabled: enableApiKey
 };
 
 # Resolves the caller's identity from the request and enforces scopes. Called from
@@ -143,7 +150,10 @@ isolated function defaultIdentityConfig() returns CallerIdentityConfig => {
 #            the token lacks the required scope
 isolated function resolveCallerIdentity(http:Request req, string firstSegment,
         CallerIdentityConfig cfg, jwt:Payload? verifiedToken = ()) returns CallerIdentity|http:Forbidden {
-    CallerIdentity identity = forwardedIdentity(req);
+    // With a scheme enabled, the headers are read only when the deployment trusts its caller to set them.
+    boolean authEnabled = cfg.basicAuthEnabled || cfg.tokenAuthEnabled || cfg.apiKeyEnabled
+        || verifiedToken is jwt:Payload;
+    CallerIdentity identity = cfg.trustForwardedIdentity || !authEnabled ? forwardedIdentity(req) : {};
 
     if cfg.basicAuthEnabled && identity.userId is () {
         string? basicUser = basicAuthUsername(req);

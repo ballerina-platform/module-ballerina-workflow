@@ -170,6 +170,30 @@ copy on its own schedule. The module's standing advice still applies — keep se
 out of workflow inputs, activity arguments and task results altogether. Where that is not
 possible and the content must not leave the workflow store, switch the relevant capture off.
 
+## Management API Caller Identity
+
+The management API (`ballerina/workflow.management.rest`) uses the caller's user ID and roles
+for two checks: reading a workflow's details and history needs at least one role, and acting on
+a human task needs a user ID or role in that task's audience. Listing workflows is not filtered
+by the caller. Where the user ID and roles come from depends on the authentication scheme and
+on `trustForwardedIdentity`, configured under `[ballerina.workflow.management.rest]`:
+
+| Scheme | `trustForwardedIdentity = false` (default) | `trustForwardedIdentity = true` |
+|--------|--------------------------------------------|---------------------------------|
+| JWT (`enableJwtAuth`), or OAuth2 (`enableOAuth`) with JWT access tokens | The token's claims (`userIdClaim`, `rolesClaim`) | The `x-user-id` and `x-user-roles` headers, ahead of the token's claims |
+| OAuth2 with opaque access tokens | No user ID or roles: an opaque token has no claims to read | The `x-user-id` and `x-user-roles` headers |
+| Basic auth (`enableBasicAuth`) | The authenticated username, with no roles | The `x-user-id` and `x-user-roles` headers. The username is used when `x-user-id` is absent |
+| API key (`enableApiKey`) | No user ID or roles | The `x-user-id` and `x-user-roles` headers |
+| No scheme enabled | The `x-user-id` and `x-user-roles` headers | The `x-user-id` and `x-user-roles` headers |
+
+A request that carries a valid JWT follows the JWT rule, whichever other credential it also
+carries. Use JWT, or OAuth2 with JWT access tokens, when each user calls the API with their own
+credential, so their roles come from a verified token. Set `trustForwardedIdentity = true` only
+when a trusted gateway or backend authenticates the user and forwards their identity in the
+headers, and give that service's credential to no one else. The setting decides only whose
+identity is used: the gateway must still authenticate to the management API with a credential
+it accepts, such as a bearer token, basic auth or an API key.
+
 ## What's Next
 
 - [Get Started](get-started.md) — Set up and run your first workflow

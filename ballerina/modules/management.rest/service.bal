@@ -114,6 +114,12 @@ configurable decimal corsMaxAge = 84900;
 # Enables HTTP Basic Authentication via Ballerina's built-in file user store, with credentials
 # from `[[ballerina.auth.users]]` in Config.toml. Defaults to `true` so enabling the management
 # API without auth is caught at startup rather than silently exposing an endpoint.
+#
+# Basic auth and API keys authenticate a trusted service, such as a gateway or a backend, that
+# calls the API on behalf of end users. The caller's user ID and roles come from the `x-user-id`
+# and `x-user-roles` headers that service sends; basic auth uses the username when `x-user-id`
+# is absent. Give these credentials only to services you trust to set those headers, not to
+# individual users. To take identity from a per-user credential, use `enableJwtAuth` or `enableOAuth`.
 configurable boolean enableBasicAuth = true;
 
 # Enables JWT Bearer token authentication (`Authorization: Bearer <token>` by default).
@@ -159,6 +165,8 @@ configurable string oauth2IntrospectionUrl = "";
 
 # Enables API key authentication via a custom request header.
 # When `true`, `apiKeyValue` must be non-empty or the program panics at startup.
+# Like basic auth, an API key authenticates a trusted service, and the caller's identity comes
+# from the `x-user-id` and `x-user-roles` headers it sends (see `enableBasicAuth`).
 configurable boolean enableApiKey = false;
 
 # Name of the HTTP header that carries the API key.

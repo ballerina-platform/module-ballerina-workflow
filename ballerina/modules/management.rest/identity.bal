@@ -52,10 +52,12 @@ configurable string userIdClaim = "sub";
 # Entra ID. The claim value may be an array of strings or a comma-separated string.
 configurable string rolesClaim = "roles";
 
-# When `true`, `x-user-id` / `x-user-roles` headers sent by the client take
-# precedence over token claims — for topologies where a trusted gateway
-# terminates OAuth and forwards identity headers. Leave `false` (the default)
-# so a valid token's claims always win and headers cannot spoof identity.
+# Applies to JWT and OAuth2 bearer tokens. When `true`, `x-user-id` / `x-user-roles`
+# headers sent by the client take precedence over token claims — for topologies where
+# a trusted gateway terminates OAuth and forwards identity headers. Leave `false`
+# (the default) so a valid token's claims always win over those headers.
+# Basic auth and API keys do not consult this setting: they authenticate a trusted
+# service, and the identity always comes from the headers it sends (see `enableBasicAuth`).
 configurable boolean trustForwardedIdentity = false;
 
 # Enforces OAuth scopes per operation class in token mode. Requires JWT or

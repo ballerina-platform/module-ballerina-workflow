@@ -170,6 +170,26 @@ copy on its own schedule. The module's standing advice still applies — keep se
 out of workflow inputs, activity arguments and task results altogether. Where that is not
 possible and the content must not leave the workflow store, switch the relevant capture off.
 
+## Management API Caller Identity
+
+The management API (`ballerina/workflow.management.rest`) decides what a caller may see and
+which human tasks they may act on from the caller's user ID and roles. Where those come from
+depends on the authentication scheme, configured under `[ballerina.workflow.management.rest]`:
+
+| Scheme | Who holds the credential | Where the user ID and roles come from |
+|--------|--------------------------|---------------------------------------|
+| Basic auth (`enableBasicAuth`) | A trusted service, such as a gateway or a backend, that calls the API on behalf of end users | The `x-user-id` and `x-user-roles` headers the service sends. Basic auth uses the username when `x-user-id` is absent |
+| API key (`enableApiKey`) | A trusted service, as for basic auth | The `x-user-id` and `x-user-roles` headers the service sends |
+| JWT (`enableJwtAuth`) or OAuth2 (`enableOAuth`) | The end user, through a token from your identity provider | The token's claims (`userIdClaim`, `rolesClaim`). The headers are ignored unless `trustForwardedIdentity = true` |
+
+Basic auth and API keys identify the service, not the person, so the service is trusted to set
+the identity headers for the user it acts for. Give these credentials only to services you
+trust to do that, and do not hand them to individual users. When each user calls the API with
+their own credential, use JWT or OAuth2 so their identity comes from a verified token.
+
+`trustForwardedIdentity` applies only to JWT and OAuth2: set it to `true` when a trusted gateway
+terminates OAuth and forwards the user's identity in the headers.
+
 ## What's Next
 
 - [Get Started](get-started.md) — Set up and run your first workflow

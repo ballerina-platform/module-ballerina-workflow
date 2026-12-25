@@ -172,23 +172,30 @@ possible and the content must not leave the workflow store, switch the relevant 
 
 ## Management API Caller Identity
 
-The management API (`ballerina/workflow.management.rest`) decides what a caller may see and
-which human tasks they may act on from the caller's user ID and roles. Where those come from
-depends on the authentication scheme, configured under `[ballerina.workflow.management.rest]`:
+The management API (`ballerina/workflow.management.rest`) uses the caller's user ID and roles
+for two checks: reading a workflow's details and history needs at least one role, and acting on
+a human task needs a user ID or role in that task's audience. Listing workflows is not filtered
+by the caller. Where the user ID and roles come from depends on the authentication scheme,
+configured under `[ballerina.workflow.management.rest]`:
 
 | Scheme | Who holds the credential | Where the user ID and roles come from |
 |--------|--------------------------|---------------------------------------|
 | Basic auth (`enableBasicAuth`) | A trusted service, such as a gateway or a backend, that calls the API on behalf of end users | The `x-user-id` and `x-user-roles` headers the service sends. Basic auth uses the username when `x-user-id` is absent |
 | API key (`enableApiKey`) | A trusted service, as for basic auth | The `x-user-id` and `x-user-roles` headers the service sends |
-| JWT (`enableJwtAuth`) or OAuth2 (`enableOAuth`) | The end user, through a token from your identity provider | The token's claims (`userIdClaim`, `rolesClaim`). The headers are ignored unless `trustForwardedIdentity = true` |
+| JWT (`enableJwtAuth`), or OAuth2 (`enableOAuth`) with JWT access tokens | The end user, through a token from your identity provider | The token's claims (`userIdClaim`, `rolesClaim`). The headers are ignored unless `trustForwardedIdentity = true` |
+| OAuth2 with opaque access tokens | The end user | None: an opaque token has no claims to read, so the caller has no user ID or roles unless `trustForwardedIdentity = true` |
 
-Basic auth and API keys identify the service, not the person, so the service is trusted to set
-the identity headers for the user it acts for. Give these credentials only to services you
-trust to do that, and do not hand them to individual users. When each user calls the API with
-their own credential, use JWT or OAuth2 so their identity comes from a verified token.
+A request that carries a valid JWT follows the token rule, whichever other credential it also
+carries. Basic auth and API keys identify the service, not the person, so the service is trusted
+to set the identity headers for the user it acts for. Give these credentials only to services
+you trust to do that, and do not hand them to individual users. When each user calls the API
+with their own credential, use JWT, or OAuth2 with JWT access tokens, so their identity comes
+from a verified token.
 
-`trustForwardedIdentity` applies only to JWT and OAuth2: set it to `true` when a trusted gateway
-terminates OAuth and forwards the user's identity in the headers.
+`trustForwardedIdentity` applies only to bearer tokens: set it to `true` when a trusted gateway
+terminates OAuth and forwards the user's identity in the headers. It decides only whose identity
+is used. The gateway must still authenticate to the management API with a credential it accepts,
+such as a bearer token, basic auth or an API key.
 
 ## What's Next
 

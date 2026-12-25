@@ -119,7 +119,8 @@ configurable decimal corsMaxAge = 84900;
 # calls the API on behalf of end users. The caller's user ID and roles come from the `x-user-id`
 # and `x-user-roles` headers that service sends; basic auth uses the username when `x-user-id`
 # is absent. Give these credentials only to services you trust to set those headers, not to
-# individual users. To take identity from a per-user credential, use `enableJwtAuth` or `enableOAuth`.
+# individual users. To take identity from a per-user credential, use `enableJwtAuth`, or
+# `enableOAuth` with JWT access tokens (an opaque token carries no user ID or roles).
 configurable boolean enableBasicAuth = true;
 
 # Enables JWT Bearer token authentication (`Authorization: Bearer <token>` by default).

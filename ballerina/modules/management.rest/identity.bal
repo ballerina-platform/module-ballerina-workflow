@@ -57,7 +57,9 @@ configurable string rolesClaim = "roles";
 # a trusted gateway terminates OAuth and forwards identity headers. Leave `false`
 # (the default) so a valid token's claims always win over those headers.
 # Basic auth and API keys do not consult this setting: they authenticate a trusted
-# service, and the identity always comes from the headers it sends (see `enableBasicAuth`).
+# service, and the identity comes from the headers it sends, with basic auth falling
+# back to the username (see `enableBasicAuth`). A request that also carries a valid JWT
+# follows the token rule.
 configurable boolean trustForwardedIdentity = false;
 
 # Enforces OAuth scopes per operation class in token mode. Requires JWT or
